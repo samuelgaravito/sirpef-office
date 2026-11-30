@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,8 +8,63 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val svaBaseUrl = providers.gradleProperty("svaBaseUrl").orElse("http://10.0.2.2:5005/").get()
-val sirpefBaseUrl = providers.gradleProperty("sirpefBaseUrl").orElse("http://10.0.2.2:3101/api/").get()
+// ---------------------------------------------------------------------------
+// Versión
+// Se lee de version.properties y se puede sobrescribir al compilar:
+//   ./gradlew :app:assembleRelease -PversionCode=2 -PversionName=0.2.0
+// ---------------------------------------------------------------------------
+val versionProperties = Properties().apply {
+    val file = rootProject.file("version.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val appVersionCode = providers.gradleProperty("versionCode").orNull?.toInt()
+    ?: versionProperties.getProperty("VERSION_CODE", "1").toInt()
+val appVersionName = providers.gradleProperty("versionName").orNull
+    ?: versionProperties.getProperty("VERSION_NAME", "0.1.0")
+
+// ---------------------------------------------------------------------------
+// URLs por tipo de build
+// debug  -> equipo local (emulador o IP de la máquina)
+// release -> producción, siempre HTTPS
+// Se pueden sobrescribir con -PsvaBaseUrl=... y -PsirpefBaseUrl=...
+// ---------------------------------------------------------------------------
+val debugSvaBaseUrl = "http://10.0.2.2:5005/"
+val debugSirpefBaseUrl = "http://10.0.2.2:3101/api/"
+val releaseSvaBaseUrl = "https://sva.mppef.gob.ve/"
+val releaseSirpefBaseUrl = "https://sirpefoffice.mppef.gob.ve/api/"
+
+val svaBaseUrlOverride = providers.gradleProperty("svaBaseUrl").orNull
+val sirpefBaseUrlOverride = providers.gradleProperty("sirpefBaseUrl").orNull
+
+val effectiveDebugSva = svaBaseUrlOverride ?: debugSvaBaseUrl
+val effectiveDebugSirpef = sirpefBaseUrlOverride ?: debugSirpefBaseUrl
+val effectiveReleaseSva = svaBaseUrlOverride ?: releaseSvaBaseUrl
+val effectiveReleaseSirpef = sirpefBaseUrlOverride ?: releaseSirpefBaseUrl
+
+// ---------------------------------------------------------------------------
+// Firma de release
+// Usa el mismo keystore que la app Firma, en la raíz del repositorio.
+// Crea el keystore una sola vez con ./mobile/scripts/create-release-keystore.sh
+// ---------------------------------------------------------------------------
+val keystorePropertiesFile = rootProject.file("../keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val keystoreReady = keystorePropertiesFile.exists()
+if (keystoreReady) {
+    val missing = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+    if (missing.isNotEmpty()) {
+        throw GradleException(
+            "keystore.properties está incompleto: faltan ${missing.joinToString(", ")}",
+        )
+    }
+}
+fun releaseKeystoreFile(path: String): File =
+    if (File(path).isAbsolute) File(path) else rootProject.file("../$path")
+
 val allowScreenshots = providers.gradleProperty("allowScreenshots")
     .orElse("false")
     .get()
@@ -20,20 +78,41 @@ android {
         applicationId = "ve.gob.mppef.sirpefoffice.token"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
 
-        buildConfigField("String", "SVA_BASE_URL", "\"$svaBaseUrl\"")
-        buildConfigField("String", "SIRPEF_BASE_URL", "\"$sirpefBaseUrl\"")
         buildConfigField("boolean", "ALLOW_SCREENSHOTS", allowScreenshots.toString())
+    }
+
+    signingConfigs {
+        if (keystoreReady) {
+            create("release") {
+                storeFile = releaseKeystoreFile(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+
+            // La app Token de desarrollo busca y abre la app Firma de desarrollo.
+            manifestPlaceholders["firmaPackage"] = "ve.gob.mppef.sirpefoffice.firma.dev"
+            buildConfigField(
+                "String",
+                "FIRMA_PACKAGE",
+                "\"ve.gob.mppef.sirpefoffice.firma.dev\"",
+            )
+            buildConfigField("String", "SVA_BASE_URL", "\"$effectiveDebugSva\"")
+            buildConfigField("String", "SIRPEF_BASE_URL", "\"$effectiveDebugSirpef\"")
         }
         release {
             isMinifyEnabled = false
@@ -41,6 +120,19 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+
+            manifestPlaceholders["firmaPackage"] = "ve.gob.mppef.sirpefoffice.firma"
+            buildConfigField(
+                "String",
+                "FIRMA_PACKAGE",
+                "\"ve.gob.mppef.sirpefoffice.firma\"",
+            )
+            buildConfigField("String", "SVA_BASE_URL", "\"$effectiveReleaseSva\"")
+            buildConfigField("String", "SIRPEF_BASE_URL", "\"$effectiveReleaseSirpef\"")
+
+            if (keystoreReady) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -70,6 +162,38 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+// Antes de generar un release, avisa si falta la firma o si una URL no es segura.
+val releaseUrlErrors = buildList {
+    if (!effectiveReleaseSva.startsWith("https://")) {
+        add("SVA_BASE_URL debe usar https:// en release: $effectiveReleaseSva")
+    }
+    if (!effectiveReleaseSirpef.startsWith("https://")) {
+        add("SIRPEF_BASE_URL debe usar https:// en release: $effectiveReleaseSirpef")
+    }
+    if (
+        effectiveReleaseSirpef.contains("10.0.2.2") ||
+        effectiveReleaseSirpef.contains("localhost") ||
+        effectiveReleaseSirpef.contains("127.0.0.1")
+    ) {
+        add("SIRPEF_BASE_URL apunta a un servidor local en release: $effectiveReleaseSirpef")
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        if (!keystoreReady) {
+            throw GradleException(
+                "Falta keystore.properties en la raíz del repositorio. " +
+                    "Ejecuta ./mobile/scripts/create-release-keystore.sh una sola vez.",
+            )
+        }
+        if (releaseUrlErrors.isNotEmpty()) {
+            throw GradleException(
+                "URLs de release no válidas:\n" + releaseUrlErrors.joinToString("\n"),
+            )
+        }
     }
 }
 

@@ -194,26 +194,39 @@ cambiar de app y copiar el código.
 
 ## Compilar
 
+Desarrollo (se instala como «SirpefOffice Token Dev», junto a la de producción):
+
 ```bash
 cd sirpefoffice-token
 export JAVA_HOME=/ruta/al/jdk17
 export ANDROID_HOME=/ruta/al/android-sdk
-./gradlew :app:testDebugUnitTest
-./gradlew :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-APK: `sirpefoffice-token/app/build/outputs/apk/debug/app-debug.apk`.
+APK: `sirpefoffice-token/app/build/outputs/apk/debug/app-debug.apk`
+(paquete `ve.gob.mppef.sirpefoffice.token.dev`).
 
-URLs:
+Producción (usa el mismo keystore de la raíz que la app Firma):
 
 ```bash
-./gradlew :app:assembleDebug \
-  -PsvaBaseUrl=https://sva.mppef.gob.ve/ \
-  -PsirpefBaseUrl=https://sirpefoffice.mppef.gob.ve/api/
+cd sirpefoffice-token
+./gradlew :app:assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Por defecto apunta al emulador (`10.0.2.2`). En release solo se permite HTTPS.
+El keystore se crea una sola vez con
+`./mobile/scripts/create-release-keystore.sh`. La versión se lee de
+`sirpefoffice-token/version.properties`.
+
+URLs: el build `debug` apunta por defecto al emulador (`10.0.2.2`) y el
+`release` a producción (`https://sva.mppef.gob.ve/` y
+`https://sirpefoffice.mppef.gob.ve/api/`). Se sobrescriben con
+`-PsvaBaseUrl` y `-PsirpefBaseUrl`; release solo admite HTTPS.
+
+El flujo completo de desarrollo/producción está en
+[`MOVIL.md`](MOVIL.md).
 
 ## Pruebas
 
