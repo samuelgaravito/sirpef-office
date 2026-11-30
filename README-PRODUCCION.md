@@ -125,6 +125,21 @@ libres y el DNS debe apuntar al servidor.
 - El contenedor `db` no publica puertos; solo es accesible desde la red de Compose.
 - El seed es idempotente: puede ejecutarse varias veces sin duplicar datos.
 
+### Despliegue automatizado
+
+El repositorio incluye `scripts/deploy.sh`. Hace, en orden, `git pull`, reconstruye
+las imágenes, guarda un backup, repara la migración 0027 si quedó saltada, aplica
+migraciones, verifica el esquema, recrea los contenedores y comprueba `/api/health`.
+
+```bash
+chmod +x scripts/deploy.sh
+./scripts/deploy.sh
+```
+
+No uses `docker compose up -d` solo cuando haya migraciones nuevas: la imagen de
+`migrate` no se reconstruye con `up` y `docker compose run migrate` reutiliza la
+imagen existente. El script siempre hace `build` antes de migrar.
+
 ### Actualizar, backup y rollback
 
 ```bash

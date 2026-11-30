@@ -23,6 +23,9 @@ backend/uploads/
 *.sqlite3
 *.db
 
+# Backups generados por scripts/deploy.sh
+backups/
+
 # Logs
 *.log
 npm-debug.log*
@@ -52,6 +55,12 @@ video/
 # Credenciales de notificaciones push
 mobile/app/google-services.json
 backend/data/firebase-service-account.json
+
+# Firma de los APK de producción (nunca versionar)
+keystore.properties
+keystore/
+*.jks
+*.keystore
 
 # APK de prueba generadas localmente
 mobile/*.apk
