@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ve.gob.mppef.sirpefoffice.token.BuildConfig
 import ve.gob.mppef.sirpefoffice.token.data.Totp
 import ve.gob.mppef.sirpefoffice.token.ui.UiState
 import ve.gob.mppef.sirpefoffice.token.ui.components.BrandMark
@@ -214,7 +215,7 @@ fun TokenScreen(
                                     45_000,
                                 )
                                 val intent = context.packageManager
-                                    .getLaunchIntentForPackage(FIRMA_PACKAGE)
+                                    .getLaunchIntentForPackage(BuildConfig.FIRMA_PACKAGE)
                                 if (intent == null) {
                                     Toast.makeText(
                                         context,
@@ -394,7 +395,6 @@ private fun LockedCard(loading: Boolean, onUnlock: () -> Unit) {
     }
 }
 
-private const val FIRMA_PACKAGE = "ve.gob.mppef.sirpefoffice.firma"
 private const val EXTRA_TOTP_CODE = "ve.gob.mppef.sirpefoffice.extra.TOTP_CODE"
 private const val EXTRA_TOTP_REMAINING = "ve.gob.mppef.sirpefoffice.extra.TOTP_REMAINING"
 

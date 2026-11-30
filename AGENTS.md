@@ -64,9 +64,11 @@ cd sirpefoffice-token && ./gradlew :app:assembleDebug
   No subas Vite sin revisar ese `override`.
 - La API lee `.env` desde `process.cwd()` y, como respaldo, `../.env`; si arrancas desde
   otra carpeta puede cargar el entorno equivocado.
-- La app Android usa **JDK 17** (el `jlink` del JRE no basta) y Android SDK 35. Las URLs
-  de SVA y de la API se pasan con `-PsvaBaseUrl` y `-PsirpefBaseUrl`; por defecto apuntan
-  al emulador (`10.0.2.2`). Ver `docs/MOVIL.md`.
+- La app Android usa **JDK 17** (el `jlink` del JRE no basta) y Android SDK 35. El
+  build `debug` se instala como `...firma.dev` / `...token.dev` (convive con producción)
+  y apunta por defecto al emulador (`10.0.2.2`). El build `release` usa por defecto las
+  URLs de producción, exige HTTPS y firma con `keystore.properties` de la raíz. Las URLs
+  se pasan con `-PsvaBaseUrl` y `-PsirpefBaseUrl`. Ver `docs/MOVIL.md`.
 
 ## Migraciones y datos
 

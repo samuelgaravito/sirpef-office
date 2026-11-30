@@ -7,6 +7,7 @@ import NotificationBell from '@/components/layout/NotificationBell.vue';
 import PushPrompt from '@/components/layout/PushPrompt.vue';
 import ToastHost from '@/components/ui/ToastHost.vue';
 import { api } from '@/api/client';
+import { useIdleSession } from '@/composables/useIdleSession';
 import { useNotificationCenter } from '@/composables/useNotificationCenter';
 import { useNotifications } from '@/composables/useNotifications';
 import { usePush } from '@/composables/usePush';
@@ -15,6 +16,7 @@ import {
   disconnectRealtime,
   reconnectRealtime,
 } from '@/composables/useRealtime';
+import { logoutFromSva } from '@/lib/sva';
 import { useAuthStore } from '@/stores/auth';
 
 const route = useRoute();
@@ -23,6 +25,42 @@ const auth = useAuthStore();
 const notifications = useNotifications();
 const notificationCenter = useNotificationCenter();
 const push = usePush();
+const sessionEnding = ref(false);
+
+/**
+ * Cierra la sesión local y, en modo SVA, también la del portal. Sin cerrar
+ * SVA el usuario volvería a entrar automáticamente y el timeout no serviría.
+ */
+async function endSession(reason: 'idle' | 'revoked'): Promise<void> {
+  if (sessionEnding.value) return;
+  sessionEnding.value = true;
+  try {
+    try {
+      await auth.logout();
+    } catch {
+      // La sesión local ya se limpió en el finally de logout().
+    }
+    if (auth.authMode !== 'local') await logoutFromSva();
+    if (route.name !== 'login') {
+      await router.replace({ name: 'login', query: { reason } });
+    }
+  } finally {
+    sessionEnding.value = false;
+  }
+}
+
+function onSessionEnded(event: Event): void {
+  // En el login no hay sesión que cerrar; LoginView resuelve el canje de SVA.
+  if (!auth.isAuthenticated) return;
+  const code = (event as CustomEvent<{ code?: string }>).detail?.code;
+  void endSession(code === 'SESSION_IDLE' ? 'idle' : 'revoked');
+}
+
+useIdleSession({
+  enabled: computed(() => auth.isAuthenticated),
+  idleMinutes: computed(() => auth.sessionIdleMinutes),
+  onIdle: () => void endSession('idle'),
+});
 
 /**
  * El canal de eventos sigue a la sesión: se abre al iniciar sesión y se
@@ -144,10 +182,12 @@ onMounted(() => {
   checkBrowserSupport();
   void checkVersion();
   versionTimer = window.setInterval(() => void checkVersion(), 5 * 60 * 1000);
+  window.addEventListener('sirpef:session-ended', onSessionEnded);
 });
 
 onUnmounted(() => {
   if (versionTimer) window.clearInterval(versionTimer);
+  window.removeEventListener('sirpef:session-ended', onSessionEnded);
 });
 </script>
 

@@ -420,6 +420,14 @@ Detalles de implementación:
   sin esperar a que expire el access token.
 - Cookies `sd_access` y `sd_refresh`: `httpOnly`, `sameSite=lax`, `secure` si
   `NODE_ENV=production`, `path=/`. El cliente envía además el Bearer en cada petición.
+- **Sesión**: `refresh_tokens.session_id` es estable durante las rotaciones del refresh
+  token y viaja como `sid` en el access token. `authenticate` consulta la sesión en cada
+  petición, por lo que un logout, una baja o un login único la cortan al instante. La
+  inactividad se mide con `last_activity_at`: la web la actualiza con
+  `POST /api/auth/activity` (latido de actividad real, no el sondeo de la bandeja); las
+  apps la actualizan con sus peticiones autenticadas. `SESSION_IDLE_MINUTES`,
+  `SESSION_MAX_HOURS` y `SINGLE_SESSION_SCOPE` definen la política. La app Token mantiene
+  su propia sesión para que entrar a la web o a Firma no invalide el segundo factor.
 - Contraseñas: `scrypt` con sal de 16 bytes y clave derivada de 64 bytes; formato
   `scrypt$<sal base64>$<hash base64>`, comparación con `timingSafeEqual`.
 

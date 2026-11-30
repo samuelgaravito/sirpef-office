@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <queries>
-        <package android:name="ve.gob.mppef.sirpefoffice.firma" />
+        <package android:name="${firmaPackage}" />
     </queries>
 
     <application

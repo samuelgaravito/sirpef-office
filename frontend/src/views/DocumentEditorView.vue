@@ -216,12 +216,27 @@ function readLocalDraft(): LocalDraft | null {
 }
 
 /**
+ * Contenido del editor solo si la instancia está viva.
+ *
+ * `readEditorContent(null)` devuelve un documento vacío. Usarlo durante una
+ * navegación o un desmontaje guardó documentos en blanco; es mejor no guardar
+ * y avisar que pisar el contenido existente.
+ */
+function readContentForSave(): JSONContent | null {
+  const instance = editor.value;
+  if (!instance || instance.isDestroyed) return null;
+  return readEditorContent(instance);
+}
+
+/**
  * Escribe el borrador local.
  *
  * Recibe la clave con la que se agendó el volcado: al salir de la vista la
  * ruta puede haber cambiado ya y la clave calculada sería otra.
  */
 function persistLocalDraft(key = draftStorageKey()): void {
+  const content = readContentForSave();
+  if (!content) return;
   try {
     const draft: LocalDraft = {
       version: DRAFT_VERSION,
@@ -231,7 +246,7 @@ function persistLocalDraft(key = draftStorageKey()): void {
       data: data.value,
       // Se lee el estado real del editor: un `computed` podría devolver el
       // documento anterior al último `setContent` y guardar un borrador vacío.
-      content: readEditorContent(editor.value),
+      content,
       header: chromePayload('header'),
       footer: chromePayload('footer'),
       savedAt: new Date().toISOString(),
@@ -483,7 +498,7 @@ const pageCount = ref(0);
 let saveTimer: number | undefined;
 let previewTimer: number | undefined;
 /** Guardado en curso: las llamadas concurrentes esperan a esta misma promesa. */
-let saveInFlight: Promise<void> | null = null;
+let saveInFlight: Promise<boolean> | null = null;
 /** Evita que una respuesta vieja de la vista previa pise a la nueva. */
 let previewRequestId = 0;
 
@@ -578,11 +593,15 @@ function resolveEditorVariable(variableKey: string): { text: string; title?: str
         title: NUMBERING_MESSAGES.variablePendingTitle,
       };
     }
-    return { text: '' };
+    // Sin número previsto: se deja el token visible, no un hueco vacío.
+    return null;
   }
 
   const value = valueAtPath(data.value, variableKey);
-  return { text: variableValueText(value) };
+  const text = variableValueText(value);
+  // Una variable sin valor debe seguir viéndose como {{CLAVE}} para que el
+  // usuario sepa qué falta; ocultarla produce huecos invisibles en el texto.
+  return text.trim() ? { text } : null;
 }
 
 /**
@@ -772,14 +791,22 @@ function chromeEditorOptions(kind: ChromeKind) {
 const headerEditor = useEditor(chromeEditorOptions('header'));
 const footerEditor = useEditor(chromeEditorOptions('footer'));
 
-// El valor que sustituye a `{{numero_documento}}` debe refrescarse cuando se
-// asigna el número o cambia el previsto.
-watch([docNumber, numberingPreview], () => {
+function refreshVariableDecorations(): void {
   for (const instance of [editor.value, headerEditor.value, footerEditor.value]) {
     const view = instance?.view;
     if (view) view.dispatch(view.state.tr.setMeta(VARIABLE_HIGHLIGHT_REFRESH, true));
   }
-});
+}
+
+// El valor que sustituye a `{{numero_documento}}` debe refrescarse cuando se
+// asigna el número o cambia el previsto.
+watch([docNumber, numberingPreview], refreshVariableDecorations);
+
+// Al escribir en el panel de datos, las decoraciones del cuerpo, cabecera y
+// pie deben reflejar el valor nuevo inmediatamente. Sin este watcher el texto
+// seguía mostrando el valor anterior (o el token oculto) hasta la siguiente
+// transacción del editor.
+watch(data, refreshVariableDecorations, { deep: true });
 
 const activeEditor = computed(() => {
   if (activeChrome.value === 'header') return headerEditor.value ?? null;
@@ -976,6 +1003,7 @@ async function load(): Promise<void> {
     editor.value?.commands.setTextSelection(1);
     editor.value?.setEditable(canEdit.value, false);
     syncEditorContent();
+    refreshVariableDecorations();
 
     inheritedChrome.value = response.inheritedChrome;
     headerConfig.value = structuredClone(response.chrome.header);
@@ -1125,6 +1153,7 @@ async function hydrateNewDocument(): Promise<void> {
     headerEditor.value?.setEditable(false, false);
     footerEditor.value?.setEditable(false, false);
     syncEditorContent();
+    refreshVariableDecorations();
     activeChrome.value = 'body';
 
     dirty.value = Boolean(draft);
@@ -1149,9 +1178,18 @@ async function hydrateNewDocument(): Promise<void> {
  * Crea la fila del documento en la base de datos con el contenido actual.
  * Es la única vía por la que un documento nuevo llega a existir.
  */
-async function materialize(navigateToDocument = true): Promise<string | null> {
+async function materialize(
+  navigateToDocument = true,
+  openPreview = false,
+): Promise<string | null> {
   if (!isNew.value) return documentId.value;
   if (saving.value) return null;
+
+  const content = readContentForSave();
+  if (!content) {
+    toast.warning('El editor todavía no está listo. Espera un momento y vuelve a intentarlo.');
+    return null;
+  }
 
   saving.value = true;
   try {
@@ -1161,7 +1199,7 @@ async function materialize(navigateToDocument = true): Promise<string | null> {
       description: description.value.trim(),
       docType: docType.value,
       data: data.value,
-      content: readEditorContent(editor.value),
+      content,
       header: chromePayload('header'),
       footer: chromePayload('footer'),
       ...(aiApplied.value ? { ai: true } : {}),
@@ -1192,7 +1230,14 @@ async function materialize(navigateToDocument = true): Promise<string | null> {
     lastSavedAt.value = new Date(created.updatedAt);
 
     if (navigateToDocument) {
-      await router.replace({ name: 'document', params: { id: created.id } });
+      const query = { ...route.query };
+      if (openPreview) query.preview = '1';
+      else delete query.preview;
+      await router.replace({
+        name: 'document',
+        params: { id: created.id },
+        query,
+      });
     }
     return created.id;
   } catch (error) {
@@ -1219,47 +1264,54 @@ function markDirty(): void {
   saveTimer = window.setTimeout(() => void save(), 1400);
 }
 
-async function save(checkpoint = false, targetId: string | null = documentId.value): Promise<void> {
+async function save(checkpoint = false, targetId: string | null = documentId.value): Promise<boolean> {
   // Si ya hay un guardado en curso, se espera y, si el documento sigue sucio
   // o se pidió un punto de control, se encola otro. Antes se retornaba sin
   // guardar y la vista previa salía con la versión anterior.
   if (saveInFlight) {
-    await saveInFlight;
+    const previous = await saveInFlight;
     if (dirty.value || checkpoint) return save(checkpoint, targetId);
-    return;
+    return previous;
   }
 
-  if (isNew.value) {
+  if (isNew.value && !targetId) {
     // Un borrador local recién abierto desde una plantilla aún no está
     // «sucio», pero el aviso pide guardarlo: debe poder materializarse tal cual.
-    await materialize();
-    return;
+    const id = await materialize();
+    return Boolean(id);
   }
-  if (!targetId || !canEdit.value) return;
+  if (!targetId || !canEdit.value) return false;
   if (remoteDeleted.value || remoteRevoked.value) {
     toast.warning('El documento ya no está disponible para guardar.');
-    return;
+    return false;
   }
-  if (!checkpoint && !dirty.value) return;
+  if (!checkpoint && !dirty.value) return true;
 
   const run = performSave(checkpoint, targetId);
   saveInFlight = run;
   try {
-    await run;
+    return await run;
   } finally {
     if (saveInFlight === run) saveInFlight = null;
   }
 }
 
-async function performSave(checkpoint: boolean, targetId: string): Promise<void> {
+async function performSave(checkpoint: boolean, targetId: string): Promise<boolean> {
   window.clearTimeout(saveTimer);
   saving.value = true;
+
+  const content = readContentForSave();
+  if (!content) {
+    saving.value = false;
+    toast.warning('El editor todavía no está listo. Espera un momento y vuelve a guardar.');
+    return false;
+  }
 
   try {
     const response = await api.put<{ version: number; updatedAt: string }>(
       `/documents/${targetId}/content`,
       {
-        content: readEditorContent(editor.value),
+        content,
         header: chromePayload('header'),
         footer: chromePayload('footer'),
         data: data.value,
@@ -1278,13 +1330,14 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<void>
     aiApplied.value = false;
 
     if (checkpoint) toast.success('Punto de control guardado');
+    return true;
   } catch (error) {
     const apiError = error as { status?: number; code?: string; message?: string };
     if (apiError.code === 'DOCUMENT_LOCKED') {
       dirty.value = false;
       toast.warning(apiError.message ?? 'El documento fue aprobado y enviado; ahora es de solo lectura.');
       await load();
-      return;
+      return false;
     }
     if (apiError.status === 409) {
       conflict.value = true;
@@ -1292,6 +1345,7 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<void>
     } else {
       toast.failure(error, 'No se pudo guardar el documento');
     }
+    return false;
   } finally {
     saving.value = false;
   }
@@ -1775,22 +1829,46 @@ async function togglePreview(): Promise<void> {
     previewRequestId += 1;
     return;
   }
+  // Un doble clic no debe lanzar dos generaciones en paralelo.
+  if (loadingPreview.value) return;
+  if (conflict.value) {
+    toast.warning('Resuelve el conflicto antes de previsualizar.');
+    return;
+  }
 
   let id = documentId.value;
   if (!id) {
     if (!isNew.value) return;
-    id = await materialize();
-    if (!id) return;
+    // El documento se crea y se navega con ?preview=1. La vista nueva abre
+    // la previsualización después de cargar; el componente actual no debe
+    // intentar guardar con un editor que ya se está desmontando.
+    await materialize(true, true);
+    return;
   }
   const request = ++previewRequestId;
   loadingPreview.value = true;
+  previewHtml.value = '';
   try {
     // Espera al autoguardado en curso y fuerza un punto de control. Sin esto
     // el primer clic podía leer el HTML anterior y parecía necesitar dos.
-    await save(true, id);
-    if (request !== previewRequestId) return;
+    // Un lector sin permiso de edición previsualiza la versión del servidor.
+    let saved = true;
+    if (canEdit.value) {
+      saved = await save(true, id);
+      if (request !== previewRequestId) return;
+      if (!saved || conflict.value || dirty.value) {
+        // No se abre una hoja con la versión de otra sesión: primero se resuelve
+        // el conflicto o el error de guardado.
+        toast.warning('No se pudo guardar el documento. Resuelve el conflicto antes de previsualizar.');
+        return;
+      }
+    }
     const html = await api.get<string>(`/documents/${id}/html`, { preview: '1' });
     if (request !== previewRequestId) return;
+    if (!html.trim()) {
+      toast.warning('La vista previa quedó vacía. Vuelve a intentarlo.');
+      return;
+    }
     previewHtml.value = html;
     await nextTick();
     previewMode.value = true;
@@ -1817,8 +1895,9 @@ function schedulePreview(): void {
   previewTimer = window.setTimeout(async () => {
     if (!previewMode.value) return;
     const request = ++previewRequestId;
-    await save();
+    const saved = await save();
     if (request !== previewRequestId) return;
+    if (!saved || conflict.value || dirty.value) return;
     const id = documentId.value;
     if (!id) return;
     try {
@@ -2083,6 +2162,17 @@ onMounted(async () => {
     return;
   } else {
     await load();
+  }
+
+  // Un documento recién creado puede pedir la vista previa desde la URL.
+  // Se abre después de que la nueva instancia haya cargado el editor.
+  if (route.query.preview === '1' && documentId.value) {
+    const id = documentId.value;
+    const query = { ...route.query };
+    delete query.preview;
+    await router.replace({ name: 'document', params: { id }, query });
+    await nextTick();
+    void togglePreview();
   }
 
   try {
@@ -2703,11 +2793,11 @@ onBeforeUnmount(() => {
 
       <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <!-- Vista previa con los datos aplicados -->
-        <main v-if="previewMode" class="min-h-0 flex-1 bg-[#e9edf2]">
+        <main v-if="previewMode" class="min-h-0 flex-1 bg-white">
           <iframe
             v-if="previewHtml"
             :srcdoc="previewHtml"
-            class="size-full border-0"
+            class="size-full border-0 bg-white"
             sandbox=""
             title="Vista previa del documento"
           />

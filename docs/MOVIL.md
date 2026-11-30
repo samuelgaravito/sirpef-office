@@ -217,9 +217,11 @@ por ejemplo, `https://sirpefoffice.mppef.gob.ve`.
 
 ## Probar sin SVA (solo build de depuración)
 
-La app de release solo admite SVA. El APK **debug** muestra un enlace
-«Probar con cuenta local (debug)» que llama a `POST /api/auth/mobile/local`.
-Ese endpoint está deshabilitado cuando `AUTH_MODE=sva`.
+La app de release solo admite SVA. El APK **debug** se instala como
+**SirpefOffice Firma Dev** (`ve.gob.mppef.sirpefoffice.firma.dev`), al lado de
+la app de producción, y muestra un enlace «Probar con cuenta local (debug)» que
+llama a `POST /api/auth/mobile/local`. Ese endpoint está deshabilitado cuando
+`AUTH_MODE=sva`.
 
 1. Deja el backend en `AUTH_MODE=local` o `hybrid` y arráncalo:
 
@@ -256,8 +258,8 @@ Ese endpoint está deshabilitado cuando `AUTH_MODE=sva`.
 
 ### Emulador y teléfono físico
 
-- El APK por defecto apunta a `http://10.0.2.2:3101/api/` (host visto desde el
-  emulador).
+- El APK de desarrollo (SirpefOffice Firma Dev) apunta por defecto a
+  `http://10.0.2.2:3101/api/` (host visto desde el emulador).
 - Para un teléfono en la misma red, recompila con la IP de la máquina:
 
   ```bash
@@ -327,22 +329,49 @@ La app usa los tokens de `frontend/src/style.css`, no una paleta propia:
   exportados; la identidad visual del editor y de la app son independientes.
 - Licencias de fuentes: [`mobile/FUENTES.md`](../mobile/FUENTES.md).
 
+## Desarrollo y producción en el mismo teléfono
+
+El proyecto es uno solo, pero genera dos apps distintas. El build `debug`
+lleva el sufijo `.dev`, así que se instala al lado de la de producción sin
+reemplazarla:
+
+| | Producción (`release`) | Desarrollo (`debug`) |
+| --- | --- | --- |
+| Paquete | `ve.gob.mppef.sirpefoffice.firma` | `ve.gob.mppef.sirpefoffice.firma.dev` |
+| Nombre | SirpefOffice Firma | SirpefOffice Firma Dev |
+| Versión | `0.1.0` | `0.1.0-dev` |
+| API | `https://sirpefoffice.mppef.gob.ve/api/` | `http://10.0.2.2:3101/api/` |
+| Firma | keystore de producción | clave debug |
+| Rama | `main` | `develop` |
+
+La app Token sigue el mismo patrón (`...token` / `...token.dev`). Cada app
+abre la versión de su mismo entorno: Firma Dev abre Token Dev, y Firma de
+producción abre Token de producción.
+
+**El APK está separado, pero la base de datos no.** Si vinculas la app de
+desarrollo con tu mismo usuario en la base de producción, el backend revoca el
+teléfono de producción y reemplaza su secreto TOTP. Para desarrollar usa el
+backend local o un usuario de pruebas distinto.
+
 ## Compilar la app
 
 Requisitos: JDK 17, Android SDK 35 y `local.properties` con `sdk.dir`.
+
+### Desarrollo
 
 ```bash
 cd mobile
 export JAVA_HOME=/ruta/al/jdk17
 export ANDROID_HOME=/ruta/al/android-sdk
-./gradlew :app:testDebugUnitTest
-./gradlew :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-El APK queda en `mobile/app/build/outputs/apk/debug/app-debug.apk`.
+El APK queda en `mobile/app/build/outputs/apk/debug/app-debug.apk` y se
+identifica como **SirpefOffice Firma Dev**. No borra la app de producción.
 
-Las URLs se configuran al compilar:
+Por defecto apunta al emulador. Para un teléfono en la misma red:
 
 ```bash
 ./gradlew :app:assembleDebug \
@@ -350,12 +379,115 @@ Las URLs se configuran al compilar:
   -PsirpefBaseUrl=http://192.168.1.50:3101/api/
 ```
 
-Por defecto apuntan al emulador (`10.0.2.2`). En un teléfono físico hay que
-usar la IP de la máquina que ejecuta SVA y la API.
+También vale `adb reverse tcp:3101 tcp:3101` y
+`-PsirpefBaseUrl=http://127.0.0.1:3101/api/`.
 
-La configuración de red de desarrollo permite HTTP
-(`mobile/app/src/main/res/xml/network_security_config.xml`). En producción hay
-que desactivar `cleartextTrafficPermitted` y `android:usesCleartextTraffic`.
+### Producción
+
+La primera vez hay que crear el keystore de firma:
+
+```bash
+./mobile/scripts/create-release-keystore.sh
+```
+
+Guarda una copia de `keystore/sirpefoffice-release.jks` y de
+`keystore.properties` fuera del equipo. Si se pierden, no se podrán instalar
+actualizaciones encima de la app publicada.
+
+Si ya tienes un keystore, crea `keystore.properties` en la raíz del repositorio:
+
+```properties
+storeFile=keystore/sirpefoffice-release.jks
+storePassword=...
+keyAlias=sirpefoffice
+keyPassword=...
+```
+
+`storeFile` admite una ruta absoluta.
+
+Después:
+
+```bash
+cd mobile
+./gradlew :app:assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+El release usa por defecto las URLs de producción
+(`https://sva.mppef.gob.ve/` y `https://sirpefoffice.mppef.gob.ve/api/`). Si
+el entorno es otro, se sobrescriben:
+
+```bash
+./gradlew :app:assembleRelease \
+  -PsvaBaseUrl=https://sva.ejemplo.gob.ve/ \
+  -PsirpefBaseUrl=https://sirpefoffice.ejemplo.gob.ve/api/
+```
+
+El build falla a propósito si falta `keystore.properties` o si una URL de
+release no empieza por `https://`.
+
+La versión se lee de `mobile/version.properties`:
+
+```properties
+VERSION_CODE=2
+VERSION_NAME=0.2.0
+```
+
+Súbela en cada entrega. También se puede pasar al compilar con
+`-PversionCode=2 -PversionName=0.2.0`.
+
+### Migración única desde un APK debug
+
+Si la app que está instalada como producción se compiló con `assembleDebug`,
+Android no permitirá instalar encima un release firmado con otro keystore.
+Hay que hacerlo una vez, con el teléfono en mano:
+
+1. Revocar el dispositivo en **Ajustes → Dispositivos de firma**.
+2. Desinstalar la app vieja.
+3. Instalar el APK release.
+4. Volver a vincular el teléfono y Token, y generar códigos de recuperación
+   nuevos.
+
+Si antes instalaste un `app-debug.apk` antiguo (paquete sin `.dev`),
+desinstálalo también: a partir de ahora ese paquete es el de producción y el
+de desarrollo es `...firma.dev`.
+
+Después de esa migración, las siguientes actualizaciones conservan la sesión y
+la vinculación.
+
+### Flujo para pasar una función a producción
+
+1. Programa y prueba en `develop` con la app Dev (backend local o usuario de
+   pruebas).
+2. Sube los cambios (revisa `git status` y añade solo los archivos del cambio,
+   no toda la carpeta si hay trabajo ajeno):
+
+   ```bash
+   git status
+   git add <archivos del cambio>
+   git commit -m "feat(mobile): describe el cambio"
+   git push origin develop
+   ```
+
+3. Abre el PR a `develop`. Cuando esté validado, mezcla `develop` → `main`.
+4. Sube `VERSION_CODE` y `VERSION_NAME` en `mobile/version.properties` (y en
+   `sirpefoffice-token/version.properties` si cambió Token).
+5. Desde `main`, compila `assembleRelease` e instala encima de la app de
+   producción. Si el cambio toca el backend, despliega el backend antes o a la
+   vez.
+6. No hace falta copiar código entre apps: la función ya está en el mismo
+   código; solo se recompila producción.
+
+La app Token se compila igual, desde `sirpefoffice-token/`, y usa el mismo
+`keystore.properties`.
+
+### Firebase
+
+Si usas `google-services.json`, debe incluir **los dos paquetes**: el de
+producción y el `.dev`. Ver [`FIREBASE.md`](FIREBASE.md).
+
+El tráfico HTTP solo se permite en debug (`mobile/app/src/debug/`). Release
+mantiene `cleartextTrafficPermitted=false` y `usesCleartextTraffic=false`.
 
 ## Verificación
 

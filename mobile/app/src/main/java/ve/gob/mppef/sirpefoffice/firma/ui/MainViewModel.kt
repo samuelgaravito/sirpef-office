@@ -196,6 +196,29 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.deviceRevoked.collect { handleDeviceRevoked() }
         }
+        viewModelScope.launch {
+            container.sessionEnded.collect { handleSessionEnded(it) }
+        }
+    }
+
+    /** La sesión se cerró por inactividad o por un login en otro lugar. */
+    private fun handleSessionEnded(code: String) {
+        if (_state.value.session == null) return
+        container.realtimeClient.close()
+        container.sessionStore.clear()
+        container.pdfCache.clear()
+        val message = when (code) {
+            "SESSION_IDLE" -> "Tu sesión se cerró por inactividad. Vuelve a iniciar sesión."
+            "SESSION_EXPIRED" -> "Tu sesión alcanzó el tiempo máximo. Vuelve a iniciar sesión."
+            else -> "Tu sesión se cerró en otro dispositivo. Vuelve a iniciar sesión."
+        }
+        _state.update {
+            it.copy(
+                session = null,
+                screen = Screen.LOGIN,
+                error = message,
+            )
+        }
     }
 
     /** La web revocó el teléfono: se borra la sesión y vuelve el alta. */

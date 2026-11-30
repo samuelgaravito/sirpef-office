@@ -64,6 +64,26 @@ const envSchema = z.object({
   /** Vida del refresh token local: define cuánto sobrevive la sesión sin login. */
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(90),
 
+  /* ── Política de sesión ────────────────────────────────────────────── */
+  /** Minutos sin actividad antes de cerrar una sesión. 0 desactiva el corte. */
+  SESSION_IDLE_MINUTES: z.coerce.number().int().min(0).default(30),
+  /** Tope absoluto de la sesión, en horas. 0 = sin tope. */
+  SESSION_MAX_HOURS: z.coerce.number().int().min(0).default(0),
+  /** Override opcional para la web; si falta usa SESSION_IDLE_MINUTES. */
+  WEB_IDLE_MINUTES: z.coerce.number().int().min(0).optional(),
+  /** Override opcional para la app Firma; si falta usa SESSION_IDLE_MINUTES. */
+  MOBILE_IDLE_MINUTES: z.coerce.number().int().min(0).optional(),
+  /** La app Token se usa a diario; por defecto dura más que la web. */
+  TOKEN_IDLE_MINUTES: z.coerce.number().int().min(0).default(480),
+  /**
+   * Alcance de la sesión única:
+   * off    → varias sesiones simultáneas.
+   * web    → solo se cierra la sesión web anterior.
+   * client → una sesión por tipo de cliente (web, firma, token).
+   * global → una única sesión para todo el usuario (no recomendado con Token).
+   */
+  SINGLE_SESSION_SCOPE: z.enum(['off', 'web', 'client', 'global']).default('client'),
+
   SEED_ADMIN_EMAIL: z.string().default('admin@sirpefoffice.local'),
   SEED_ADMIN_PASSWORD: z.string().default('admin'),
   SEED_ADMIN_NAME: z.string().default('Administrador'),

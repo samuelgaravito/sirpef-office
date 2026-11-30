@@ -28,6 +28,18 @@ import {
 } from '../../lib/auth-guard.js';
 import { AppError, badRequest, conflict, forbidden, internal, notFound, unauthorized } from '../../lib/errors.js';
 import {
+  assertSessionUsable,
+  clientKindFrom,
+  idleMinutesForKind,
+  newSessionId,
+  normalizeClientKind,
+  revokeOtherSessions,
+  revokeSession,
+  sessionEnded,
+  touchSessionBySessionId,
+  type ClientKind,
+} from '../../lib/session.js';
+import {
   generateRefreshToken,
   hashToken,
   refreshTokenExpiry,
@@ -163,21 +175,48 @@ function deviceIdFrom(request: FastifyRequest): string | undefined {
   return trimmed || undefined;
 }
 
+/** Firma y Token comparten /mobile/sva; el header X-Client los distingue. */
+function mobileClientKind(request: FastifyRequest): ClientKind {
+  return clientKindFrom(request) === 'token' ? 'token' : 'firma';
+}
+
+/** Busca la fila del refresh token presentado, esté revocada o no. */
+async function findRefreshByValue(token: string) {
+  const [stored] = await db
+    .select()
+    .from(refreshTokens)
+    .where(eq(refreshTokens.tokenHash, hashToken(token)))
+    .limit(1);
+  return stored ?? null;
+}
+
+interface WebSessionIssueOptions {
+  refreshDays?: number;
+  sessionId?: string;
+  authAt?: Date;
+  lastActivityAt?: Date;
+}
+
 /** Emite la sesión local (access + refresh) para cualquier forma de login. */
 async function issueSession(
   request: FastifyRequest,
   reply: Parameters<typeof setAuthCookies>[0],
   user: UserRow,
-  refreshDays = env.REFRESH_TOKEN_TTL_DAYS,
+  options: WebSessionIssueOptions = {},
 ): Promise<AuthResponse> {
+  const sessionId = options.sessionId ?? newSessionId();
+  const authAt = options.authAt ?? new Date();
   const accessToken = await signAccessToken({
     sub: user.id,
     email: user.email,
     name: user.name,
     role: user.role,
+    sid: sessionId,
   });
   const refresh = generateRefreshToken();
-  const expiresAt = refreshTokenExpiry(refreshDays);
+  const expiresAt = refreshTokenExpiry(
+    options.refreshDays ?? env.REFRESH_TOKEN_TTL_DAYS,
+  );
 
   await db.insert(refreshTokens).values({
     userId: user.id,
@@ -185,10 +224,59 @@ async function issueSession(
     expiresAt,
     userAgent: request.headers['user-agent'] ?? null,
     ip: request.ip,
+    deviceId: null,
+    sessionId,
+    clientKind: 'web',
+    lastActivityAt: options.lastActivityAt ?? authAt,
+    authAt,
   });
 
   setAuthCookies(reply, accessToken, refresh.token, expiresAt.getTime() - Date.now());
   return { user: toPublicUser(user), accessToken };
+}
+
+/** Reutiliza una sesión web existente sin crear otra fila de refresh. */
+async function issueWebAccessOnly(
+  reply: Parameters<typeof setAuthCookies>[0],
+  user: UserRow,
+  stored: typeof refreshTokens.$inferSelect,
+  refreshToken: string,
+): Promise<AuthResponse> {
+  if (!stored.sessionId) throw sessionEnded('SESSION_REQUIRED');
+  const accessToken = await signAccessToken({
+    sub: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    sid: stored.sessionId,
+  });
+  setAuthCookies(
+    reply,
+    accessToken,
+    refreshToken,
+    stored.expiresAt.getTime() - Date.now(),
+  );
+  return { user: toPublicUser(user), accessToken };
+}
+
+async function startWebSession(
+  request: FastifyRequest,
+  reply: Parameters<typeof setAuthCookies>[0],
+  user: UserRow,
+  refreshDays = env.REFRESH_TOKEN_TTL_DAYS,
+): Promise<AuthResponse> {
+  await revokeOtherSessions({ userId: user.id, kind: 'web' });
+  return issueSession(request, reply, user, { refreshDays });
+}
+
+interface MobileSessionIssueOptions {
+  refreshDays?: number;
+  deviceId?: string;
+  authAt?: Date;
+  sessionId?: string;
+  clientKind?: ClientKind;
+  lastActivityAt?: Date;
+  bindAccessToken?: boolean;
 }
 
 /**
@@ -199,25 +287,29 @@ async function issueSession(
 async function issueMobileSession(
   request: FastifyRequest,
   user: UserRow,
-  refreshDays = env.REFRESH_TOKEN_TTL_DAYS,
-  deviceId?: string,
-  authAt = new Date(),
-  bindAccessToken = true,
+  options: MobileSessionIssueOptions = {},
 ): Promise<{
   user: ReturnType<typeof toPublicUser>;
   accessToken: string;
   refreshToken: string;
   refreshExpiresAt: string;
 }> {
+  const sessionId = options.sessionId ?? newSessionId();
+  const clientKind = options.clientKind ?? 'firma';
+  const authAt = options.authAt ?? new Date();
+  const deviceId = options.deviceId;
   const accessToken = await signAccessToken({
     sub: user.id,
     email: user.email,
     name: user.name,
     role: user.role,
-    ...(deviceId && bindAccessToken ? { deviceId } : {}),
+    sid: sessionId,
+    ...(deviceId && options.bindAccessToken !== false ? { deviceId } : {}),
   });
   const refresh = generateRefreshToken();
-  const expiresAt = refreshTokenExpiry(refreshDays);
+  const expiresAt = refreshTokenExpiry(
+    options.refreshDays ?? env.REFRESH_TOKEN_TTL_DAYS,
+  );
 
   await db.insert(refreshTokens).values({
     userId: user.id,
@@ -226,6 +318,9 @@ async function issueMobileSession(
     userAgent: request.headers['user-agent'] ?? null,
     ip: request.ip,
     deviceId: deviceId ?? null,
+    sessionId,
+    clientKind,
+    lastActivityAt: options.lastActivityAt ?? authAt,
     authAt,
   });
 
@@ -257,6 +352,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   /** Configuración pública de autenticación para que el frontend sepa qué mostrar. */
   app.get('/config', async () => ({
     authMode: env.AUTH_MODE,
+    sessionIdleMinutes: idleMinutesForKind('web'),
+    singleSessionScope: env.SINGLE_SESSION_SCOPE,
   }));
 
   /** Registro local. Deshabilitado en cuanto SVA administra los usuarios. */
@@ -292,7 +389,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
     if (!created) throw internal('USER_CREATE_FAILED', 'No se pudo crear el usuario');
 
-    const response = await issueSession(request, reply, created);
+    const response = await startWebSession(request, reply, created);
     return reply.status(201).send(response);
   });
 
@@ -324,7 +421,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const valid = await verifyPassword(body.password, user.passwordHash);
     if (!valid) throw unauthorized('Correo o contraseña incorrectos');
 
-    const response = await issueSession(request, reply, user);
+    const response = await startWebSession(request, reply, user);
     return response;
   });
 
@@ -343,7 +440,48 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     try {
       const identity = await verifySvaSession(token);
       const user = await upsertSvaUser(identity);
-      return await issueSession(request, reply, user, env.SVA_REFRESH_TOKEN_TTL_DAYS);
+
+      // Si este navegador ya tiene una sesión web válida, se reutiliza. Así
+      // varias pestañas no se van cerrando entre sí y el refresco silencioso
+      // no crea una sesión nueva cada vez.
+      const presented = request.cookies?.[REFRESH_COOKIE];
+      if (presented) {
+        const stored = await findRefreshByValue(presented);
+        if (!stored) {
+          clearAuthCookies(reply);
+          throw sessionEnded('SESSION_REVOKED');
+        }
+        if (stored.revokedAt) {
+          clearAuthCookies(reply);
+          throw sessionEnded('SESSION_REVOKED');
+        }
+        if (stored.userId === user.id) {
+          assertSessionUsable(stored);
+          if (
+            stored.sessionId &&
+            normalizeClientKind(stored.clientKind) === 'web'
+          ) {
+            return await issueWebAccessOnly(reply, user, stored, presented);
+          }
+        }
+        // Sesión heredada, de otro usuario o de otro cliente: se descarta y
+        // se crea una sesión web nueva.
+        if (stored.sessionId) await revokeSession(stored.sessionId);
+        else {
+          await db
+            .update(refreshTokens)
+            .set({ revokedAt: new Date() })
+            .where(eq(refreshTokens.id, stored.id));
+        }
+        clearAuthCookies(reply);
+      }
+
+      return await startWebSession(
+        request,
+        reply,
+        user,
+        env.SVA_REFRESH_TOKEN_TTL_DAYS,
+      );
     } catch (error) {
       if (error instanceof SvaAccessError || error instanceof SvaUnavailableError) {
         throw svaError(error);
@@ -382,14 +520,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const valid = await verifyPassword(body.password, user.passwordHash);
       if (!valid) throw unauthorized('Correo o contraseña incorrectos');
 
-      return await issueMobileSession(
-        request,
-        user,
-        env.REFRESH_TOKEN_TTL_DAYS,
-        deviceIdFrom(request),
-        new Date(),
-        false,
-      );
+      const kind = mobileClientKind(request);
+      await revokeOtherSessions({ userId: user.id, kind });
+      return await issueMobileSession(request, user, {
+        refreshDays: env.REFRESH_TOKEN_TTL_DAYS,
+        deviceId: deviceIdFrom(request),
+        clientKind: kind,
+        bindAccessToken: false,
+      });
     },
   );
 
@@ -412,14 +550,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       try {
         const identity = await verifySvaSession(token);
         const user = await upsertSvaUser(identity);
-        return await issueMobileSession(
-          request,
-          user,
-          env.SVA_REFRESH_TOKEN_TTL_DAYS,
-          deviceIdFrom(request),
-          new Date(),
-          false,
-        );
+        const kind = mobileClientKind(request);
+        await revokeOtherSessions({ userId: user.id, kind });
+        return await issueMobileSession(request, user, {
+          refreshDays: env.SVA_REFRESH_TOKEN_TTL_DAYS,
+          deviceId: deviceIdFrom(request),
+          clientKind: kind,
+          bindAccessToken: false,
+        });
       } catch (error) {
         if (error instanceof SvaAccessError || error instanceof SvaUnavailableError) {
           throw svaError(error);
@@ -624,12 +762,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         throw internal('DEVICE_CREATE_FAILED', 'No se pudo registrar el dispositivo');
       }
 
-      return await issueMobileSession(
-        request,
-        user,
-        env.REFRESH_TOKEN_TTL_DAYS,
-        body.deviceId,
-      );
+      await revokeOtherSessions({ userId: user.id, kind: 'firma' });
+      return await issueMobileSession(request, user, {
+        refreshDays: env.REFRESH_TOKEN_TTL_DAYS,
+        deviceId: body.deviceId,
+        clientKind: 'firma',
+      });
     },
   );
 
@@ -687,14 +825,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         replace: body.replace,
       });
 
-      const session = await issueMobileSession(
-        request,
-        user,
-        env.REFRESH_TOKEN_TTL_DAYS,
-        undefined,
-        new Date(),
-        false,
-      );
+      await revokeOtherSessions({ userId: user.id, kind: 'token' });
+      const session = await issueMobileSession(request, user, {
+        refreshDays: env.REFRESH_TOKEN_TTL_DAYS,
+        clientKind: 'token',
+        bindAccessToken: false,
+      });
 
       return { ...result, ...session };
     },
@@ -883,34 +1019,23 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         .set({ lastSeenAt: new Date() })
         .where(eq(mobileDevices.id, device.id));
 
-      return await issueMobileSession(
-        request,
-        user,
-        env.REFRESH_TOKEN_TTL_DAYS,
-        body.deviceId,
-        new Date(),
-      );
+      await revokeOtherSessions({ userId: user.id, kind: 'firma' });
+      return await issueMobileSession(request, user, {
+        refreshDays: env.REFRESH_TOKEN_TTL_DAYS,
+        deviceId: body.deviceId,
+        clientKind: 'firma',
+      });
     },
   );
 
   /** Renueva la sesión nativa rotando el refresh token. */
   app.post('/mobile/refresh', async (request) => {
     const body = mobileRefreshSchema.parse(request.body ?? {});
-    const tokenHash = hashToken(body.refreshToken);
-
-    const [stored] = await db
-      .select()
-      .from(refreshTokens)
-      .where(
-        and(
-          eq(refreshTokens.tokenHash, tokenHash),
-          isNull(refreshTokens.revokedAt),
-          gt(refreshTokens.expiresAt, new Date()),
-        ),
-      )
-      .limit(1);
+    const stored = await findRefreshByValue(body.refreshToken);
 
     if (!stored) throw unauthorized('Sesión expirada, vuelve a iniciar sesión');
+    if (stored.revokedAt) throw sessionEnded('SESSION_REVOKED');
+    assertSessionUsable(stored);
 
     if (stored.deviceId) {
       const requestDevice = deviceIdFrom(request);
@@ -943,23 +1068,31 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       user.authProvider === 'sva'
         ? env.SVA_REFRESH_TOKEN_TTL_DAYS
         : env.REFRESH_TOKEN_TTL_DAYS;
-    return await issueMobileSession(
-      request,
-      user,
-      days,
-      stored.deviceId ?? undefined,
-      stored.authAt,
-    );
+    return await issueMobileSession(request, user, {
+      refreshDays: days,
+      deviceId: stored.deviceId ?? undefined,
+      sessionId: stored.sessionId ?? newSessionId(),
+      clientKind: stored.sessionId
+        ? normalizeClientKind(stored.clientKind)
+        : mobileClientKind(request),
+      authAt: stored.authAt,
+      lastActivityAt: new Date(),
+      bindAccessToken: Boolean(stored.deviceId),
+    });
   });
 
   /** Revoca la sesión nativa sin depender de cookies. */
   app.post('/mobile/logout', async (request) => {
     const body = mobileRefreshSchema.partial().parse(request.body ?? {});
     if (body.refreshToken) {
-      await db
-        .update(refreshTokens)
-        .set({ revokedAt: new Date() })
-        .where(eq(refreshTokens.tokenHash, hashToken(body.refreshToken)));
+      const stored = await findRefreshByValue(body.refreshToken);
+      if (stored?.sessionId) await revokeSession(stored.sessionId);
+      else if (stored) {
+        await db
+          .update(refreshTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(refreshTokens.id, stored.id));
+      }
     }
     return { ok: true };
   });
@@ -986,22 +1119,20 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const presented = request.cookies?.[REFRESH_COOKIE];
     if (!presented) throw unauthorized('No hay sesión que renovar');
 
-    const tokenHash = hashToken(presented);
-    const [stored] = await db
-      .select()
-      .from(refreshTokens)
-      .where(
-        and(
-          eq(refreshTokens.tokenHash, tokenHash),
-          isNull(refreshTokens.revokedAt),
-          gt(refreshTokens.expiresAt, new Date()),
-        ),
-      )
-      .limit(1);
-
+    const stored = await findRefreshByValue(presented);
     if (!stored) {
       clearAuthCookies(reply);
-      throw unauthorized('Sesión expirada, vuelve a iniciar sesión');
+      throw sessionEnded('SESSION_REVOKED');
+    }
+    if (stored.revokedAt) {
+      clearAuthCookies(reply);
+      throw sessionEnded('SESSION_REVOKED');
+    }
+    try {
+      assertSessionUsable(stored);
+    } catch (error) {
+      clearAuthCookies(reply);
+      throw error;
     }
 
     const [user] = await db.select().from(users).where(eq(users.id, stored.userId)).limit(1);
@@ -1014,7 +1145,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       throw unauthorized('Cuenta deshabilitada');
     }
 
-    // Rotación: se revoca el token presentado y se emite uno nuevo.
+    // Rotación: se revoca el token presentado y se emite uno nuevo dentro de
+    // la misma sesión, conservando la última actividad.
     await db
       .update(refreshTokens)
       .set({ revokedAt: new Date() })
@@ -1024,21 +1156,47 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       user.authProvider === 'sva'
         ? env.SVA_REFRESH_TOKEN_TTL_DAYS
         : env.REFRESH_TOKEN_TTL_DAYS;
-    return await issueSession(request, reply, user, days);
+    return await issueSession(request, reply, user, {
+      refreshDays: days,
+      sessionId: stored.sessionId ?? newSessionId(),
+      authAt: stored.authAt,
+      lastActivityAt: stored.lastActivityAt,
+    });
   });
 
-  /** Cierre de sesión: revoca el refresh token y limpia cookies. */
+  /** Cierre de sesión: revoca la sesión completa y limpia cookies. */
   app.post('/logout', async (request, reply) => {
     const presented = request.cookies?.[REFRESH_COOKIE];
     if (presented) {
-      await db
-        .update(refreshTokens)
-        .set({ revokedAt: new Date() })
-        .where(eq(refreshTokens.tokenHash, hashToken(presented)));
+      const stored = await findRefreshByValue(presented);
+      if (stored?.sessionId) await revokeSession(stored.sessionId);
+      else if (stored) {
+        await db
+          .update(refreshTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(refreshTokens.id, stored.id));
+      }
     }
     clearAuthCookies(reply);
     return { ok: true };
   });
+
+  /**
+   * Marca actividad real del usuario en la web. El sondeo de la bandeja y el
+   * WebSocket no llaman aquí, así que no mantienen viva una sesión inactiva.
+   */
+  app.post(
+    '/activity',
+    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    async (request) => {
+      const auth = await authenticate(request);
+      if (auth.sid) await touchSessionBySessionId(auth.sid);
+      return {
+        ok: true,
+        idleMinutes: idleMinutesForKind('web'),
+      };
+    },
+  );
 
   /** Datos del usuario autenticado. */
   app.get('/me', async (request, reply) => {
