@@ -14,6 +14,8 @@ export interface AccessTokenPayload {
   role: UserRole;
   /** Presente solo en sesiones de la app Firma, para revocarlas al instante. */
   deviceId?: string;
+  /** Identificador estable de la sesión (refresh_tokens.session_id). */
+  sid?: string;
 }
 
 /** Firma un access token JWT de corta duración. */
@@ -23,6 +25,7 @@ export async function signAccessToken(payload: AccessTokenPayload): Promise<stri
     name: payload.name,
     role: payload.role,
     ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+    ...(payload.sid ? { sid: payload.sid } : {}),
   })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setSubject(payload.sub)
@@ -152,6 +155,9 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
       role: (payload.role === 'admin' ? 'admin' : 'member') as UserRole,
       ...(typeof payload.deviceId === 'string' && payload.deviceId
         ? { deviceId: payload.deviceId }
+        : {}),
+      ...(typeof payload.sid === 'string' && payload.sid
+        ? { sid: payload.sid }
         : {}),
     };
   } catch {

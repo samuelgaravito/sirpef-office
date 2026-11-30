@@ -193,6 +193,11 @@ producción añade `--profile tls` y define `SIRPEF_DOMAIN`.
 | `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | — | Secretos de firma (obligatorios en producción). |
 | `ACCESS_TOKEN_TTL` | `15m` | Vida del token de acceso. |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Vida del refresh token local. |
+| `SESSION_IDLE_MINUTES` | `30` | Minutos sin actividad antes de cerrar la sesión. `0` desactiva el corte. |
+| `SESSION_MAX_HOURS` | `0` | Tope absoluto de la sesión en horas; `0` = sin tope mientras haya actividad. |
+| `SINGLE_SESSION_SCOPE` | `client` | `off`, `web`, `client` (una por web/Firma/Token) o `global`. |
+| `WEB_IDLE_MINUTES` / `MOBILE_IDLE_MINUTES` | hereda | Overrides opcionales de inactividad para web y app Firma. |
+| `TOKEN_IDLE_MINUTES` | `480` | Inactividad de la app Token; su sesión es independiente. |
 | `AUTH_MODE` | `local` | `local`, `hybrid` (SVA + admin de emergencia) o `sva` (solo SVA). |
 | `SVA_SERVER_URL` | — | URL del portal/API de SVA. Obligatoria si `AUTH_MODE` no es `local`. |
 | `SVA_API_KEY` | — | `key_backend` del sistema SirpefOffice creado en SVA. |
@@ -770,9 +775,11 @@ export ANDROID_HOME=/ruta/al/android-sdk
 | --- | --- |
 | `./gradlew :app:testDebugUnitTest` | Tests unitarios de los contratos de firma. |
 | `./gradlew :app:lintDebug` | Lint de Android. |
-| `./gradlew :app:assembleDebug` | Genera `app/build/outputs/apk/debug/app-debug.apk`. |
+| `./gradlew :app:assembleDebug` | Genera la app de desarrollo `...firma.dev` en `app/build/outputs/apk/debug/app-debug.apk`. |
+| `./gradlew :app:assembleRelease` | Genera la app de producción firmada en `app/build/outputs/apk/release/app-release.apk`. |
 
-La configuración de URLs y el flujo completo están en [`docs/MOVIL.md`](docs/MOVIL.md).
+La configuración de URLs, el keystore y el flujo de desarrollo/producción están
+en [`docs/MOVIL.md`](docs/MOVIL.md).
 
 ### Frontend
 

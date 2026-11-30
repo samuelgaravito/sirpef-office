@@ -166,7 +166,19 @@ router.beforeEach(async (to) => {
     if (!renewed) {
       // El login (local o por SVA) se resuelve en /login. En modo SVA esa
       // vista muestra el loader "Iniciando sesión" y canjea la cookie.
-      return { name: 'login', query: { redirect: to.fullPath } };
+      const reason =
+        auth.sessionEndReason === 'SESSION_IDLE'
+          ? 'idle'
+          : auth.sessionEndReason
+            ? 'revoked'
+            : undefined;
+      return {
+        name: 'login',
+        query: {
+          redirect: to.fullPath,
+          ...(reason ? { reason } : {}),
+        },
+      };
     }
   }
 

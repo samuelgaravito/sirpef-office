@@ -232,6 +232,13 @@
       "when": 1795796488725,
       "tag": "0032_military_sersi",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796044218501,
+      "tag": "0033_closed_vanisher",
+      "breakpoints": true
     }
   ]
 }

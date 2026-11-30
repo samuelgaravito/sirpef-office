@@ -1,11 +1,15 @@
 package ve.gob.mppef.sirpefoffice.firma.data
 
 import android.os.Build
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import ve.gob.mppef.sirpefoffice.firma.BuildConfig
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -154,6 +158,7 @@ interface SirpefApi {
 private class SessionInterceptor(
     private val store: SessionStore,
     private val onDeviceRevoked: () -> Unit,
+    private val onSessionEnded: (String) -> Unit,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request().newBuilder()
@@ -168,9 +173,61 @@ private class SessionInterceptor(
         val response = chain.proceed(request)
         if (response.code == 401) {
             val body = runCatching { response.peekBody(4096).string() }.getOrNull()
-            if (body?.contains("DEVICE_REVOKED") == true) onDeviceRevoked()
+            when {
+                body?.contains("DEVICE_REVOKED") == true -> onDeviceRevoked()
+                body?.contains("SESSION_IDLE") == true -> onSessionEnded("SESSION_IDLE")
+                body?.contains("SESSION_REVOKED") == true -> onSessionEnded("SESSION_REVOKED")
+                body?.contains("SESSION_EXPIRED") == true -> onSessionEnded("SESSION_EXPIRED")
+                body?.contains("SESSION_REQUIRED") == true -> onSessionEnded("SESSION_REQUIRED")
+            }
         }
         return response
+    }
+}
+
+/**
+ * Renueva la sesión nativa cuando el access token caduca. Usa un cliente
+ * aparte para no entrar en el autenticador del cliente principal.
+ */
+private class SessionRefresher(
+    private val baseUrl: String,
+    private val store: SessionStore,
+) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    @Synchronized
+    fun refresh(previousAccessToken: String?): StoredSession? {
+        val current = store.current ?: return null
+        if (previousAccessToken != null && current.accessToken != previousAccessToken) {
+            return current
+        }
+
+        val body = ApiFactory.json.encodeToString(
+            RefreshRequest(current.refreshToken),
+        )
+        val request = Request.Builder()
+            .url("${baseUrl}auth/mobile/refresh")
+            .header("Accept", "application/json")
+            .header("X-Client", "sirpefoffice-android")
+            .header("X-Device-Id", store.deviceId)
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val text = response.body?.string() ?: return null
+                val session = ApiFactory.json.decodeFromString<StoredSession>(text)
+                store.save(session)
+                session
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 
@@ -203,16 +260,32 @@ object ApiFactory {
         baseUrl: String,
         store: SessionStore,
         onDeviceRevoked: () -> Unit = {},
+        onSessionEnded: (String) -> Unit = {},
     ): SirpefApi {
+        val normalized = normalizeBaseUrl(baseUrl)
+        val refresher = SessionRefresher(normalized, store)
         val client = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
-            .addInterceptor(SessionInterceptor(store, onDeviceRevoked))
+            .authenticator { _, response ->
+                if (response.code != 401) return@authenticator null
+                if (response.priorResponse != null) return@authenticator null
+                if (response.request.url.encodedPath.endsWith("/auth/mobile/refresh")) {
+                    return@authenticator null
+                }
+                val previous = response.request.header("Authorization")
+                    ?.removePrefix("Bearer ")
+                val renewed = refresher.refresh(previous) ?: return@authenticator null
+                response.request.newBuilder()
+                    .header("Authorization", "Bearer ${renewed.accessToken}")
+                    .build()
+            }
+            .addInterceptor(SessionInterceptor(store, onDeviceRevoked, onSessionEnded))
             .addInterceptor(logging())
             .build()
         return Retrofit.Builder()
-            .baseUrl(normalizeBaseUrl(baseUrl))
+            .baseUrl(normalized)
             .client(client)
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()

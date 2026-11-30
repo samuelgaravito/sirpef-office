@@ -12,7 +12,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { ApiError } from '@/api/client';
-import { svaLoginUrl, svaUrl } from '@/lib/sva';
+import { logoutFromSva, svaLoginUrl, svaUrl } from '@/lib/sva';
 import { useAuthStore, type AuthMode } from '@/stores/auth';
 
 const auth = useAuthStore();
@@ -48,6 +48,17 @@ async function finish(): Promise<void> {
 async function init(): Promise<void> {
   authMode.value = await auth.fetchAuthConfig();
 
+  const reason = typeof route.query.reason === 'string' ? route.query.reason : '';
+  if (reason === 'idle' || reason === 'revoked') {
+    checkingSva.value = false;
+    error.value =
+      reason === 'idle'
+        ? 'Tu sesión se cerró por inactividad. Vuelve a entrar cuando quieras.'
+        : 'Tu sesión se cerró en otro dispositivo o navegador. Vuelve a entrar.';
+    if (authMode.value !== 'local') await logoutFromSva();
+    return;
+  }
+
   if (authMode.value === 'local') {
     checkingSva.value = false;
     return;
@@ -61,6 +72,12 @@ async function init(): Promise<void> {
   if (ok) {
     await finish();
     return;
+  }
+
+  if (auth.authMode === 'sva' && auth.sessionEndReason) {
+    // La sesión local estaba inactiva o revocada. Se cierra también SVA para
+    // que no vuelva a entrar automáticamente y el motivo no se pierda.
+    await logoutFromSva();
   }
 
   if (authMode.value === 'sva') {
