@@ -31,10 +31,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ve.gob.mppef.sirpefoffice.firma.BuildConfig
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Danger
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Ink
-
-private const val TOKEN_PACKAGE = "ve.gob.mppef.sirpefoffice.token"
 
 /**
  * Diálogo que aparece después de la biometría y antes de sellar. El código lo
@@ -58,7 +57,7 @@ fun TotpDialog(
     val context = LocalContext.current
     val focus = remember { FocusRequester() }
     val launchIntent = remember {
-        context.packageManager.getLaunchIntentForPackage(TOKEN_PACKAGE)
+        context.packageManager.getLaunchIntentForPackage(BuildConfig.TOKEN_PACKAGE)
     }
 
     LaunchedEffect(Unit) {

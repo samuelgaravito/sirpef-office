@@ -9,10 +9,12 @@ app cerrada.
 
 1. Entra en <https://console.firebase.google.com> con una cuenta de Google.
 2. Crea un proyecto (el plan gratuito Spark es suficiente).
-3. Añade una app Android con el paquete:
-   `ve.gob.mppef.sirpefoffice.firma`.
+3. Añade **dos apps Android** al mismo proyecto, con estos paquetes:
+   - Producción: `ve.gob.mppef.sirpefoffice.firma`.
+   - Desarrollo: `ve.gob.mppef.sirpefoffice.firma.dev`.
 4. Descarga **`google-services.json`** y colócalo en:
-   `mobile/app/google-services.json`.
+   `mobile/app/google-services.json`. El archivo incluye los clientes de los
+   dos paquetes.
 
 El archivo está en `.gitignore`: no se versiona.
 
@@ -37,7 +39,12 @@ cd mobile
 ```
 
 El plugin de Google Services **solo se aplica si existe**
-`mobile/app/google-services.json`. Sin ese archivo, el build sigue funcionando.
+`mobile/app/google-services.json`. Sin ese archivo, el build sigue funcionando
+y la app actualiza la lista en vivo mientras está abierta.
+
+Si el archivo existe pero no incluye el paquete `.dev`, el build de desarrollo
+falla. Añade las dos apps Android en Firebase para que el mismo JSON cubra
+producción y desarrollo.
 
 ## 4. Probar
 

@@ -57,6 +57,22 @@ export class ApiError extends Error {
  * el servidor no responde. Sin esto, el mensaje que llegaba al aviso era
  * «Failed to fetch», en inglés y sin explicación.
  */
+const SESSION_END_CODES = new Set([
+  'SESSION_IDLE',
+  'SESSION_REVOKED',
+  'SESSION_EXPIRED',
+  'SESSION_REQUIRED',
+]);
+
+/** Avisa a la aplicación para que cierre la sesión y vuelva al login. */
+function notifySessionEnded(code: string | undefined): void {
+  if (!code || !SESSION_END_CODES.has(code)) return;
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent('sirpef:session-ended', { detail: { code } }),
+  );
+}
+
 function networkError(error: unknown): ApiError {
   const cause = (error as { cause?: { code?: string } } | undefined)?.cause?.code;
   const message =
@@ -141,6 +157,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       );
     }
     const error = payload as ApiErrorShape;
+    notifySessionEnded(error.error);
     throw new ApiError(
       response.status,
       error.error ?? 'ERROR',
@@ -193,6 +210,7 @@ async function requestStream<T>(
     // Las comprobaciones previas (sesión, permisos, versión) responden JSON
     // normal: el flujo solo se abre cuando todo ha pasado.
     const payload = (await response.json().catch(() => null)) as ApiErrorShape | null;
+    notifySessionEnded(payload?.error);
     throw new ApiError(
       response.status,
       payload?.error ?? 'ERROR',

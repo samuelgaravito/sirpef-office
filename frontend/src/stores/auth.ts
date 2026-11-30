@@ -16,6 +16,8 @@ export const useAuthStore = defineStore('auth', () => {
   const initialized = ref(false);
   const authMode = ref<AuthMode>('local');
   const authModeLoaded = ref(false);
+  const sessionIdleMinutes = ref(30);
+  const sessionEndReason = ref<string | null>(null);
 
   if (token.value) setAccessToken(token.value);
 
@@ -36,6 +38,7 @@ export const useAuthStore = defineStore('auth', () => {
   function applySession(data: AuthResponse): void {
     user.value = data.user;
     token.value = data.accessToken;
+    sessionEndReason.value = null;
     localStorage.setItem(STORAGE_KEY, data.accessToken);
     setAccessToken(data.accessToken);
   }
@@ -44,8 +47,14 @@ export const useAuthStore = defineStore('auth', () => {
   async function fetchAuthConfig(): Promise<AuthMode> {
     if (authModeLoaded.value) return authMode.value;
     try {
-      const data = await api.get<{ authMode: AuthMode }>('/auth/config');
+      const data = await api.get<{
+        authMode: AuthMode;
+        sessionIdleMinutes?: number;
+      }>('/auth/config');
       authMode.value = data.authMode;
+      if (typeof data.sessionIdleMinutes === 'number' && data.sessionIdleMinutes >= 0) {
+        sessionIdleMinutes.value = data.sessionIdleMinutes;
+      }
     } catch {
       authMode.value = 'local';
     } finally {
@@ -60,11 +69,27 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function loginWithSva(): Promise<boolean> {
     loading.value = true;
+    sessionEndReason.value = null;
     try {
       const data = await api.post<AuthResponse>('/auth/sva');
       applySession(data);
       return true;
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        typeof (error as { code?: unknown }).code === 'string'
+      ) {
+        const code = (error as { code: string }).code;
+        if (
+          code === 'SESSION_IDLE' ||
+          code === 'SESSION_REVOKED' ||
+          code === 'SESSION_EXPIRED' ||
+          code === 'SESSION_REQUIRED'
+        ) {
+          sessionEndReason.value = code;
+        }
+      }
       return false;
     } finally {
       loading.value = false;
@@ -95,7 +120,19 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const data = await api.get<{ user: PublicUser }>('/auth/me');
       user.value = data.user;
-    } catch {
+    } catch (error) {
+      const code =
+        error instanceof Error && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (
+        code === 'SESSION_IDLE' ||
+        code === 'SESSION_REVOKED' ||
+        code === 'SESSION_EXPIRED' ||
+        code === 'SESSION_REQUIRED'
+      ) {
+        sessionEndReason.value = code;
+      }
       user.value = null;
       token.value = null;
       localStorage.removeItem(STORAGE_KEY);
@@ -121,7 +158,22 @@ export const useAuthStore = defineStore('auth', () => {
       });
       applySession(data);
       return true;
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        typeof (error as { code?: unknown }).code === 'string'
+      ) {
+        const code = (error as { code: string }).code;
+        if (
+          code === 'SESSION_IDLE' ||
+          code === 'SESSION_REVOKED' ||
+          code === 'SESSION_EXPIRED' ||
+          code === 'SESSION_REQUIRED'
+        ) {
+          sessionEndReason.value = code;
+        }
+      }
       // La cookie de refresco ya no sirve: la sesión terminó de verdad.
       user.value = null;
       token.value = null;
@@ -137,6 +189,7 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       user.value = null;
       token.value = null;
+      sessionEndReason.value = null;
       localStorage.removeItem(STORAGE_KEY);
       setAccessToken(null);
     }
@@ -157,6 +210,8 @@ export const useAuthStore = defineStore('auth', () => {
     initialized,
     authMode,
     authModeLoaded,
+    sessionIdleMinutes,
+    sessionEndReason,
     isAuthenticated,
     isAdmin,
     menus,

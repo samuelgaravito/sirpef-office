@@ -117,6 +117,18 @@ export const refreshTokens = pgTable(
     ip: text('ip'),
     /** Dispositivo móvil que abrió la sesión; null en sesiones web. */
     deviceId: text('device_id'),
+    /**
+     * Identificador estable de la sesión. Sobrevive a la rotación del refresh
+     * token, de modo que el access token pueda consultar si la sesión sigue
+     * viva y cuándo fue la última actividad real.
+     */
+    sessionId: uuid('session_id'),
+    /** web | firma | token. Cada cliente tiene su propia política de sesión. */
+    clientKind: text('client_kind').notNull().default('web'),
+    /** Última actividad real del usuario; base del cierre por inactividad. */
+    lastActivityAt: timestamp('last_activity_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     /** Momento del último login completo (cédula/correo + huella + TOTP). */
     authAt: timestamp('auth_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -125,6 +137,7 @@ export const refreshTokens = pgTable(
     uniqueIndex('refresh_tokens_hash_idx').on(t.tokenHash),
     index('refresh_tokens_user_idx').on(t.userId),
     index('refresh_tokens_device_idx').on(t.deviceId),
+    index('refresh_tokens_session_idx').on(t.sessionId),
   ],
 );
 

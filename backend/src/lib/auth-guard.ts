@@ -8,6 +8,12 @@ import { mobileDevices, users } from '../db/schema.js';
 import { env, isProduction } from '../env.js';
 import { AppError, forbidden, unauthorized } from './errors.js';
 import { accessTokenMaxAgeSeconds, verifyAccessToken, type AccessTokenPayload } from './jwt.js';
+import {
+  assertSessionUsable,
+  findActiveSession,
+  sessionEnded,
+  touchSession,
+} from './session.js';
 
 /** Identidad autenticada con los menús vigentes leídos de la base local. */
 export interface AuthenticatedUser extends AccessTokenPayload {
@@ -51,6 +57,16 @@ export async function authenticate(request: FastifyRequest): Promise<Authenticat
     .limit(1);
 
   if (!row?.isActive) throw unauthorized('Cuenta deshabilitada');
+
+  // Las sesiones nuevas llevan `sid`; comprobamos que la sesión siga viva y
+  // sin inactividad. Los tokens anteriores a este despliegue no tienen `sid`
+  // y se dejan pasar hasta que caduquen; el siguiente refresh ya los renueva.
+  if (payload.sid) {
+    const session = await findActiveSession(payload.sid);
+    if (!session) throw sessionEnded('SESSION_REVOKED');
+    assertSessionUsable(session);
+    await touchSession(session);
+  }
 
   // Un access token de la app Firma lleva el dispositivo. Si la web lo
   // revocó, la sesión muere aunque el JWT todavía no haya expirado.

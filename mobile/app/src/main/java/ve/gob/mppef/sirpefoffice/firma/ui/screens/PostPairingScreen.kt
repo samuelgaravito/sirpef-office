@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
+import ve.gob.mppef.sirpefoffice.firma.BuildConfig
 import ve.gob.mppef.sirpefoffice.firma.ui.UiState
 import ve.gob.mppef.sirpefoffice.firma.ui.components.BrandMark
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Background
@@ -422,7 +423,7 @@ private fun TokenOnboardingScreen(
                                 onClick = {
                                     val intent = context.packageManager
                                         .getLaunchIntentForPackage(
-                                            "ve.gob.mppef.sirpefoffice.token",
+                                            BuildConfig.TOKEN_PACKAGE,
                                         )
                                     if (intent != null) context.startActivity(intent)
                                 },

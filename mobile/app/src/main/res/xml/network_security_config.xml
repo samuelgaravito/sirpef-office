@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Configuración de desarrollo: permite HTTP para SVA y la API local.
-  En producción cambia cleartextTrafficPermitted a false y usa HTTPS.
+  Producción: solo HTTPS. La configuración que permite HTTP vive en src/debug.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
