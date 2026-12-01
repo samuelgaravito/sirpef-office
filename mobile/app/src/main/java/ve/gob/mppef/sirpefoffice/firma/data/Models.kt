@@ -111,6 +111,7 @@ data class StoredSession(
 @Serializable
 data class CountsDto(
     val pending: Int = 0,
+    val needsSignature: Int = 0,
     val received: Int = 0,
     val signed: Int = 0,
     val sent: Int = 0,
@@ -417,6 +418,30 @@ data class SignResponse(
     val documentId: String? = null,
     val signatureId: String? = null,
     val certificate: CertificateDto? = null,
+)
+
+/** Token leído del QR que muestra la web para desbloquear la exportación. */
+@Serializable
+data class ExportUnlockRequest(
+    val token: String,
+)
+
+@Serializable
+data class ExportUnlockPreview(
+    val requestId: String,
+    val documentId: String,
+    val title: String,
+    val docNumber: String? = null,
+    val expiresAt: String,
+)
+
+@Serializable
+data class ExportUnlockResponse(
+    val ok: Boolean = true,
+    val documentId: String,
+    val title: String,
+    val docNumber: String? = null,
+    val unlockedUntil: String,
 )
 
 @Serializable

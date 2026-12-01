@@ -45,8 +45,8 @@ import {
 import {
   assertDocument,
   assertDocumentMutable,
-  canExportDocument,
   getDocumentAccess,
+  getExportAccess,
   isDocumentLocked,
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
@@ -555,8 +555,16 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
       };
     }
 
+    const exportAccess = await getExportAccess({
+      userId: user.sub,
+      role: user.role,
+      document,
+      sessionId: user.sid,
+    });
+
     return {
-      canExport: await canExportDocument(user.sub, user.role, document),
+      canExport: exportAccess.allowed,
+      exportAccess,
       canEmergencyEdit,
       emergencyEdit:
         openEmergencyEdit && openEmergencyEdit.requestedBy === user.sub

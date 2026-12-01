@@ -822,6 +822,52 @@ export const signatureCertificates = pgTable(
   ],
 );
 
+/**
+ * Desbloqueo de exportación de un documento.
+ *
+ * La web crea una solicitud con un token de un solo uso y la muestra como QR.
+ * El teléfono de firma la escanea y la marca como desbloqueada. El permiso
+ * queda ligado a la sesión web (`session_id`) y al documento, y se consume
+ * con la primera descarga. Para otra descarga hace falta un QR nuevo.
+ */
+export const documentExportUnlocks = pgTable(
+  'document_export_unlocks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** SHA-256 del token que viaja en el QR; el original nunca se guarda. */
+    tokenHash: text('token_hash').notNull(),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Sesión web que pidió el desbloqueo (`refresh_tokens.session_id`). */
+    sessionId: uuid('session_id').notNull(),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Caducidad del QR mientras nadie lo escanea. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    unlockedAt: timestamp('unlocked_at', { withTimezone: true }),
+    /** Ventana para elegir el formato después de escanear. */
+    grantExpiresAt: timestamp('grant_expires_at', { withTimezone: true }),
+    /** Momento en que se usó la única descarga autorizada. */
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    /** Teléfono que escaneó el QR. */
+    deviceId: uuid('device_id').references(() => mobileDevices.id, { onDelete: 'set null' }),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+    mobileIp: text('mobile_ip'),
+    mobileUserAgent: text('mobile_user_agent'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('document_export_unlocks_token_idx').on(t.tokenHash),
+    index('document_export_unlocks_document_idx').on(t.documentId),
+    index('document_export_unlocks_session_idx').on(t.userId, t.documentId, t.sessionId),
+    index('document_export_unlocks_expires_idx').on(t.expiresAt),
+  ],
+);
+
 /* ───────────────────────── Token TOTP de autorización ───────────────── */
 
 /**

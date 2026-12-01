@@ -57,7 +57,7 @@ const search = ref('');
 const selected = ref<string[]>([]);
 const subject = ref('');
 const body = ref('');
-const allowSenderExport = ref(false);
+
 const submitting = ref(false);
 const editing = ref(false);
 
@@ -126,7 +126,6 @@ watch(
     subject.value = props.initialSubject || props.documentTitle;
     body.value = props.initialBody;
     selected.value = [...props.initialRecipientIds];
-    allowSenderExport.value = false;
     search.value = '';
     editing.value = false;
     void loadUsers();
@@ -152,7 +151,6 @@ async function submit(): Promise<void> {
       body: body.value.trim(),
       recipientIds: selected.value,
       expectedVersion: props.expectedVersion,
-      ...(isApprove.value ? { allowSenderExport: allowSenderExport.value } : {}),
     };
 
     if (isApprove.value && props.messageId) {
@@ -173,9 +171,7 @@ async function submit(): Promise<void> {
       } else {
         message = 'Documento aprobado y enviado';
       }
-      message += allowSenderExport.value
-        ? '. El asistente también podrá exportarlo'
-        : '. Solo el administrador podrá exportarlo';
+      message += '. Solo un administrador podrá exportarlo, con desbloqueo por QR';
       toast.success(message);
 
       await refreshInbox();
@@ -353,20 +349,16 @@ async function submit(): Promise<void> {
         </p>
       </div>
 
-      <label
+      <div
         v-if="isApprove"
-        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-hairline bg-surface-muted/50 px-3 py-2.5 text-description leading-snug"
+        class="rounded-xl border border-hairline bg-surface-muted/50 px-3 py-2.5 text-description leading-snug"
       >
-        <input
-          v-model="allowSenderExport"
-          type="checkbox"
-          class="mt-0.5 size-4 shrink-0 accent-accent"
-        />
-        <span>
-          <span class="block font-medium text-ink">Permitir que el asistente imprima o exporte el documento</span>
-          Si lo desactivas, solo el administrador podrá exportarlo en PDF, Word o HTML.
-        </span>
-      </label>
+        <p class="font-medium text-ink">Exportación protegida</p>
+        <p>
+          Los memos sellados solo los exporta un administrador, desbloqueando
+          con la app Firma y un código QR.
+        </p>
+      </div>
 
       <div v-if="!isApprove || editing">
         <label class="label" for="inbox-subject">Asunto</label>

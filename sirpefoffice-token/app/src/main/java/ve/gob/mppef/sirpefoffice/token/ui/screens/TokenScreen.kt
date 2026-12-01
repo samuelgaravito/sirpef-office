@@ -45,6 +45,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +75,7 @@ fun TokenScreen(
     onUnlock: () -> Unit,
     onProfile: () -> Unit,
     onRefresh: () -> Unit,
+    onLogin: () -> Unit,
 ) {
     val context = LocalContext.current
     val material = state.material
@@ -102,10 +104,20 @@ fun TokenScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                state.user?.name ?: "Usuario",
+                                state.user?.name ?: "Sesión cerrada",
                                 color = Color(0xFFB7CFE6),
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                        if (state.session == null) {
+                            TextButton(onClick = onLogin) {
+                                Text(
+                                    "Entrar",
+                                    color = Color(0xFFB7CFE6),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                         IconButton(onClick = onRefresh) {
                             Icon(

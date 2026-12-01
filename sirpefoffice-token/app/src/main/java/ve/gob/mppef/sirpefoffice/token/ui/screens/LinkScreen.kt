@@ -1,8 +1,6 @@
 package ve.gob.mppef.sirpefoffice.token.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,21 +38,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import ve.gob.mppef.sirpefoffice.token.ui.UiState
 import ve.gob.mppef.sirpefoffice.token.ui.components.BrandMark
+import ve.gob.mppef.sirpefoffice.token.ui.components.focusBringIntoViewOnIme
 import ve.gob.mppef.sirpefoffice.token.ui.theme.Background
 import ve.gob.mppef.sirpefoffice.token.ui.theme.Danger
 import ve.gob.mppef.sirpefoffice.token.ui.theme.Indigo
@@ -70,11 +66,10 @@ fun LinkScreen(
     onConfirmReplace: () -> Unit,
     onCancelReplace: () -> Unit,
     onLogout: () -> Unit,
+    onLoginMode: () -> Unit,
 ) {
     var code by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableStateOf("pairing") }
-    val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
         keyboard?.hide()
@@ -85,8 +80,8 @@ fun LinkScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 28.dp),
         ) {
             Box(
@@ -174,13 +169,24 @@ fun LinkScreen(
                     OutlinedTextField(
                         value = code,
                         onValueChange = {
-                            code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }
-                                .take(40)
+                            code = it.uppercase()
+                                .filter { ch ->
+                                    ch.isLetterOrDigit() || ch == '-' || ch == ' '
+                                }
+                                .take(120)
                         },
                         label = {
                             Text(if (mode == "pairing") "Código de vinculación" else "Código de recuperación")
                         },
-                        placeholder = { Text(if (mode == "pairing") "ABCD-EFGH" else "ABCDE-FGHIJ") },
+                        placeholder = {
+                            Text(
+                                if (mode == "pairing") {
+                                    "ABCD-EFGH"
+                                } else {
+                                    "perro luna azul sol mar cielo 47"
+                                },
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -189,12 +195,7 @@ fun LinkScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .bringIntoViewRequester(requester)
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    scope.launch { requester.bringIntoView() }
-                                }
-                            },
+                            .focusBringIntoViewOnIme(),
                         enabled = !state.pairing,
                     )
                     Spacer(Modifier.height(16.dp))
@@ -214,6 +215,22 @@ fun LinkScreen(
                             )
                         } else {
                             Text("Vincular este teléfono", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (state.user == null) {
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(
+                            onClick = onLoginMode,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !state.pairing,
+                        ) {
+                            Text(
+                                "Iniciar sesión para consultar el estado",
+                                color = Indigo,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }

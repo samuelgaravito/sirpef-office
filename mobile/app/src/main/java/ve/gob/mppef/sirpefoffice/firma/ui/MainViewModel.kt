@@ -46,6 +46,7 @@ import ve.gob.mppef.sirpefoffice.firma.data.DeviceProofRequest
 import ve.gob.mppef.sirpefoffice.firma.data.LocalLoginRequest
 import ve.gob.mppef.sirpefoffice.firma.data.DeviceRequest
 import ve.gob.mppef.sirpefoffice.firma.data.EmergencyEditRequest
+import ve.gob.mppef.sirpefoffice.firma.data.ExportUnlockRequest
 import ve.gob.mppef.sirpefoffice.firma.data.MobileDocument
 import ve.gob.mppef.sirpefoffice.firma.data.MobileLoginChallengeRequest
 import ve.gob.mppef.sirpefoffice.firma.data.MobileLoginChallengeResponse
@@ -71,9 +72,10 @@ import ve.gob.mppef.sirpefoffice.firma.data.buildLoginPayload
 import ve.gob.mppef.sirpefoffice.firma.data.buildPairingPayload
 import ve.gob.mppef.sirpefoffice.firma.data.buildSigningPayload
 import ve.gob.mppef.sirpefoffice.firma.data.buildTotpDevicePayload
+import ve.gob.mppef.sirpefoffice.firma.data.parseExportUnlockQr
 import ve.gob.mppef.sirpefoffice.firma.data.toUserMessage
 
-enum class Screen { LOGIN, POST_PAIRING, HOME, DOCUMENT, CERTIFICATE, PROFILE }
+enum class Screen { LOGIN, POST_PAIRING, HOME, DOCUMENT, CERTIFICATE, PROFILE, SCAN }
 
 /** Pasos del alta sin contraseña: código de la web y confirmación de identidad. */
 enum class PairingStep { CODE, CONFIRM }
@@ -92,9 +94,10 @@ private const val PAGE_SIZE = 20
 
 enum class DocumentFilter(val label: String, val scope: String) {
     ALL("Todos", "all"),
-    PENDING("Por firmar", "pending"),
+    NEEDS_SIGNATURE("Por firmar", "needs_signature"),
+    PENDING("Por aprobar", "pending"),
     RECEIVED("Recibidos", "received"),
-    SIGNED("Listos", "signed"),
+    SIGNED("Firmados", "signed"),
 }
 
 data class UiState(
@@ -102,6 +105,8 @@ data class UiState(
     val screen: Screen = Screen.LOGIN,
     val vaultOpening: Boolean = false,
     val enrolled: Boolean = false,
+    /** Acceso alternativo con cédula/correo y contraseña. */
+    val passwordLogin: Boolean = false,
     val loginStep: LoginStep = LoginStep.IDENTIFIER,
     val loginIdentifier: String = "",
     val loginChallenge: MobileLoginChallengeResponse? = null,
@@ -143,6 +148,10 @@ data class UiState(
     val pairingExpiresAt: String? = null,
     val recoveryCodes: List<String> = emptyList(),
     val tokenBusy: Boolean = false,
+    /** Token leído del QR de desbloqueo de exportación. */
+    val qrToken: String? = null,
+    val qrLoading: Boolean = false,
+    val qrError: String? = null,
     val error: String? = null,
     val info: String? = null,
 ) {
@@ -252,6 +261,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     initialized = true,
                     screen = Screen.LOGIN,
                     enrolled = enrolled,
+                    passwordLogin = false,
                     loginStep = LoginStep.IDENTIFIER,
                     loginIdentifier = identifier,
                     pairingStep = PairingStep.CODE,
@@ -557,6 +567,42 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /**
+     * Salida de emergencia cuando no se tiene el Token a mano (o el teléfono
+     * Token se perdió). Solo abre sesión de consulta: firmar, aprobar y
+     * anular siguen exigiendo TOTP, biometría y la clave del dispositivo.
+     */
+    fun usePasswordLogin() {
+        _state.update {
+            it.copy(
+                screen = Screen.LOGIN,
+                passwordLogin = true,
+                loginStep = LoginStep.IDENTIFIER,
+                loginChallenge = null,
+                loginAssertion = null,
+                loginRecoveryMode = false,
+                loading = false,
+                error = null,
+            )
+        }
+    }
+
+    /** Vuelve del acceso con contraseña al login diario con Token. */
+    fun useDailyLogin() {
+        _state.update {
+            it.copy(
+                screen = Screen.LOGIN,
+                passwordLogin = false,
+                loginStep = LoginStep.IDENTIFIER,
+                loginChallenge = null,
+                loginAssertion = null,
+                loginRecoveryMode = false,
+                loading = false,
+                error = null,
+            )
+        }
+    }
+
     /** Cierra la animación de la puerta de la bóveda. */
     fun onVaultOpened() {
         _state.update { it.copy(vaultOpening = false) }
@@ -618,6 +664,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 screen = Screen.HOME,
                 vaultOpening = true,
                 enrolled = true,
+                passwordLogin = false,
                 loginStep = LoginStep.IDENTIFIER,
                 loginChallenge = null,
                 loginAssertion = null,
@@ -839,6 +886,90 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         loading = false,
                         pageLoading = false,
                         error = error.toUserMessage(),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Abre la cámara para escanear el QR que muestra la web al exportar un
+     * documento firmado.
+     */
+    fun openScanner() {
+        _state.update {
+            it.copy(
+                screen = Screen.SCAN,
+                qrToken = null,
+                qrLoading = false,
+                qrError = null,
+            )
+        }
+    }
+
+    fun cancelScanner() {
+        if (_state.value.screen != Screen.SCAN) return
+        _state.update {
+            it.copy(
+                screen = Screen.HOME,
+                qrToken = null,
+                qrLoading = false,
+                qrError = null,
+            )
+        }
+    }
+
+    fun retryQrScan() {
+        _state.update {
+            it.copy(
+                qrToken = null,
+                qrLoading = false,
+                qrError = null,
+            )
+        }
+    }
+
+    /**
+     * Escanear es suficiente: valida el QR y lo canjea en la misma llamada.
+     * No pide huella ni TOTP porque la sesión de la app ya se autenticó con
+     * ambos al iniciar el día.
+     */
+    fun onQrDetected(raw: String) {
+        val current = _state.value
+        if (current.screen != Screen.SCAN || current.qrLoading) return
+
+        val token = parseExportUnlockQr(raw)
+        if (token == null) {
+            _state.update {
+                it.copy(
+                    qrError = "Ese código no es de SirpefOffice. Busca el QR que muestra la web.",
+                )
+            }
+            return
+        }
+
+        _state.update { it.copy(qrLoading = true, qrError = null, qrToken = token) }
+        viewModelScope.launch {
+            try {
+                val response = container.sirpefApi.exportUnlock(ExportUnlockRequest(token))
+                if (_state.value.screen != Screen.SCAN) return@launch
+                _state.update {
+                    it.copy(
+                        screen = Screen.HOME,
+                        qrToken = null,
+                        qrLoading = false,
+                        qrError = null,
+                        info = "Exportación desbloqueada: ${response.title}. La web ya permite una descarga.",
+                    )
+                }
+                refreshDocumentsQuiet()
+            } catch (error: Exception) {
+                if (_state.value.screen != Screen.SCAN) return@launch
+                _state.update {
+                    it.copy(
+                        qrLoading = false,
+                        qrToken = null,
+                        qrError = error.toUserMessage(),
                     )
                 }
             }
@@ -1557,7 +1688,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                             certificateSerial = certificate.serial,
                         ),
                         info = "Firma estampada y documento sellado.",
-                    )
+                    ).withSignedDocument(pending.document, certificate, docNumber)
                 }
                 refreshDocumentsQuiet()
             } else {
@@ -1593,6 +1724,52 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         } catch (error: Exception) {
             _state.update { it.copy(signing = false, error = error.toUserMessage()) }
         }
+    }
+
+    /**
+     * Refleja la firma en la lista sin esperar al refresco del servidor.
+     * En «Por firmar» y «Por aprobar» la tarjeta desaparece; en el resto de
+     * filtros se actualiza a firmada. El refresco posterior corrige contadores.
+     */
+    private fun UiState.withSignedDocument(
+        document: MobileDocument,
+        certificate: CertificateDto,
+        docNumber: String?,
+    ): UiState {
+        val wasPending = document.status == "pending_approval"
+        val wasNeedsSignature = document.needsSignature
+        val removeFromList =
+            (filter == DocumentFilter.NEEDS_SIGNATURE && wasNeedsSignature) ||
+                (filter == DocumentFilter.PENDING && wasPending)
+
+        val updatedDocuments = if (removeFromList) {
+            documents.filterNot { it.id == document.id }
+        } else {
+            documents.map { item ->
+                if (item.id == document.id) {
+                    item.copy(
+                        signed = true,
+                        status = "sent",
+                        needsSignature = false,
+                        docNumber = docNumber ?: item.docNumber,
+                        certificateSerial = certificate.serial,
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+
+        return copy(
+            documents = updatedDocuments,
+            total = if (removeFromList) (total - 1).coerceAtLeast(0) else total,
+            counts = counts.copy(
+                pending = (counts.pending - if (wasPending) 1 else 0).coerceAtLeast(0),
+                needsSignature = (counts.needsSignature - if (wasNeedsSignature) 1 else 0)
+                    .coerceAtLeast(0),
+                signed = if (document.signed) counts.signed else counts.signed + 1,
+            ),
+        )
     }
 
     private suspend fun recoverDeviceKey(session: StoredSession) {
@@ -1649,9 +1826,15 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                             selected = pending.document.copy(
                                 signed = true,
                                 status = "sent",
+                                needsSignature = false,
+                                docNumber = pending.document.docNumber,
                                 certificateSerial = certificate.serial,
                             ),
                             info = "Firma completada.",
+                        ).withSignedDocument(
+                            pending.document,
+                            certificate,
+                            pending.document.docNumber,
                         )
                     }
                     refreshDocumentsQuiet()
@@ -1746,6 +1929,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         pendingApproval = null
         pdfRequestId++
         when (_state.value.screen) {
+            Screen.SCAN -> cancelScanner()
             Screen.CERTIFICATE -> {
                 _state.update {
                     it.copy(

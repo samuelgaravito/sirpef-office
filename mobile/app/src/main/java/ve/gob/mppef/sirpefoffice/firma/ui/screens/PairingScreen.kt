@@ -9,8 +9,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,12 +51,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -68,11 +64,11 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import ve.gob.mppef.sirpefoffice.firma.BuildConfig
 import ve.gob.mppef.sirpefoffice.firma.ui.PairingStep
 import ve.gob.mppef.sirpefoffice.firma.ui.UiState
 import ve.gob.mppef.sirpefoffice.firma.ui.components.BrandMark
+import ve.gob.mppef.sirpefoffice.firma.ui.components.focusBringIntoViewOnIme
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Background
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.BrandMint
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Indigo
@@ -104,8 +100,8 @@ fun PairingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding(),
         ) {
             Box(
@@ -271,8 +267,6 @@ private fun CodeStep(
     onSubmit: () -> Unit,
     onDebugLocalLogin: () -> Unit,
 ) {
-    val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
         keyboard?.hide()
@@ -312,12 +306,7 @@ private fun CodeStep(
             keyboardActions = KeyboardActions(onDone = { if (code.isNotBlank()) submit() }),
             modifier = Modifier
                 .fillMaxWidth()
-                .bringIntoViewRequester(requester)
-                .onFocusChanged {
-                    if (it.isFocused) {
-                        scope.launch { requester.bringIntoView() }
-                    }
-                },
+                .focusBringIntoViewOnIme(),
             enabled = !loading,
         )
 

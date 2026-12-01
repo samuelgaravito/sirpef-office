@@ -73,8 +73,12 @@ const envSchema = z.object({
   WEB_IDLE_MINUTES: z.coerce.number().int().min(0).optional(),
   /** Override opcional para la app Firma; si falta usa SESSION_IDLE_MINUTES. */
   MOBILE_IDLE_MINUTES: z.coerce.number().int().min(0).optional(),
-  /** La app Token se usa a diario; por defecto dura más que la web. */
-  TOKEN_IDLE_MINUTES: z.coerce.number().int().min(0).default(480),
+  /**
+   * La app Token no depende de la sesión para generar códigos (el secreto
+   * vive cifrado en el teléfono), así que por defecto no se corta por
+   * inactividad. 0 desactiva el corte.
+   */
+  TOKEN_IDLE_MINUTES: z.coerce.number().int().min(0).default(0),
   /**
    * Alcance de la sesión única:
    * off    → varias sesiones simultáneas.
@@ -154,6 +158,17 @@ const envSchema = z.object({
   SIGNATURE_DIR: z.string().default('./data/signatures'),
   /** Prefijo legible de la serie del certificado. */
   SIGNATURE_CERT_SERIAL_PREFIX: z.string().default('SF'),
+
+  /* ── Desbloqueo de exportación con QR ──────────────────────────────── */
+  /**
+   * Si es true, exportar exige escanear un QR con el teléfono de firma.
+   * Se puede desactivar temporalmente sin tocar código.
+   */
+  EXPORT_UNLOCK_ENABLED: boolTrueByDefault,
+  /** Vida del QR mientras el teléfono no lo escanea. */
+  EXPORT_UNLOCK_REQUEST_TTL_SECONDS: z.coerce.number().int().positive().default(120),
+  /** Ventana para elegir el formato después de escanear (una sola descarga). */
+  EXPORT_UNLOCK_GRANT_TTL_SECONDS: z.coerce.number().int().positive().default(120),
 
   /* ── Token TOTP de autorización de firma ──────────────────────────── */
   /** Emisor que aparece en la URI otpauth://. */

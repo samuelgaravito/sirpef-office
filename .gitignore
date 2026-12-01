@@ -66,3 +66,6 @@ keystore/
 mobile/*.apk
 sirpefoffice-token/*.apk
 mobile/app/build/outputs/
+
+# APK organizadas para instalar (desarrollo/producción)
+apk/

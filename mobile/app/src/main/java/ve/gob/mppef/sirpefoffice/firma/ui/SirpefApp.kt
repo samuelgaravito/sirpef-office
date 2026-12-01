@@ -24,9 +24,11 @@ import ve.gob.mppef.sirpefoffice.firma.ui.screens.CertificateScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.screens.DailyLoginScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.screens.DocumentScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.screens.HomeScreen
+import ve.gob.mppef.sirpefoffice.firma.ui.screens.LoginScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.screens.PairingScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.screens.PostPairingScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.screens.ProfileScreen
+import ve.gob.mppef.sirpefoffice.firma.ui.screens.QrScanScreen
 import ve.gob.mppef.sirpefoffice.firma.ui.components.VaultDoorOverlay
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Background
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Indigo
@@ -47,7 +49,8 @@ fun SirpefApp(viewModel: MainViewModel, activity: FragmentActivity) {
     BackHandler(
         enabled = state.screen == Screen.DOCUMENT ||
             state.screen == Screen.CERTIFICATE ||
-            state.screen == Screen.PROFILE,
+            state.screen == Screen.PROFILE ||
+            state.screen == Screen.SCAN,
     ) {
         viewModel.back()
     }
@@ -85,8 +88,23 @@ fun SirpefApp(viewModel: MainViewModel, activity: FragmentActivity) {
             }
         } else {
             when (state.screen) {
-                Screen.LOGIN -> if (state.enrolled) {
-                    DailyLoginScreen(
+                Screen.LOGIN -> when {
+                    !state.enrolled -> PairingScreen(
+                        state = state,
+                        onPair = viewModel::pair,
+                        onConfirm = { viewModel.confirmPairing(activity) },
+                        onCancel = viewModel::cancelPairing,
+                        onDebugLocalLogin = viewModel::debugLocalLogin,
+                    )
+
+                    state.passwordLogin -> LoginScreen(
+                        loading = state.loading,
+                        onLogin = viewModel::login,
+                        onLocalLogin = viewModel::loginLocal,
+                        onBackToToken = viewModel::useDailyLogin,
+                    )
+
+                    else -> DailyLoginScreen(
                         state = state,
                         onStart = { identifier ->
                             viewModel.startDailyLogin(identifier, activity)
@@ -94,14 +112,7 @@ fun SirpefApp(viewModel: MainViewModel, activity: FragmentActivity) {
                         onSubmit = viewModel::submitDailyLogin,
                         onRecoveryMode = viewModel::setLoginRecoveryMode,
                         onBack = viewModel::cancelDailyLogin,
-                    )
-                } else {
-                    PairingScreen(
-                        state = state,
-                        onPair = viewModel::pair,
-                        onConfirm = { viewModel.confirmPairing(activity) },
-                        onCancel = viewModel::cancelPairing,
-                        onDebugLocalLogin = viewModel::debugLocalLogin,
+                        onPassword = viewModel::usePasswordLogin,
                     )
                 }
 
@@ -121,6 +132,7 @@ fun SirpefApp(viewModel: MainViewModel, activity: FragmentActivity) {
                     onPage = viewModel::goToPage,
                     onDocument = viewModel::selectDocument,
                     onProfile = viewModel::openProfile,
+                    onScan = viewModel::openScanner,
                 )
 
                 Screen.DOCUMENT -> DocumentScreen(
@@ -157,6 +169,14 @@ fun SirpefApp(viewModel: MainViewModel, activity: FragmentActivity) {
                     onStartTokenPairing = { viewModel.startTokenPairing(activity) },
                     onGenerateRecoveryCodes = { viewModel.generateRecoveryCodes(activity) },
                     onClearTokenDialogs = viewModel::clearTokenDialogs,
+                )
+
+                Screen.SCAN -> QrScanScreen(
+                    loading = state.qrLoading,
+                    error = state.qrError,
+                    onDetected = viewModel::onQrDetected,
+                    onRetry = viewModel::retryQrScan,
+                    onClose = viewModel::cancelScanner,
                 )
             }
         }

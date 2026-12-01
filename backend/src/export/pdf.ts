@@ -7,7 +7,7 @@ import { PAGE_SIZES_CM } from '@sirpefoffice/shared';
 import { env } from '../env.js';
 import { withPage, withTimeout } from '../lib/browser.js';
 import { paginateDocument } from '../lib/paginate.js';
-import { buildPaginatedDocumentHtml } from '../lib/render.js';
+import { buildPaginatedDocumentHtml, type SignatureLine } from '../lib/render.js';
 
 export { closeBrowser as closePdfBrowser } from '../lib/browser.js';
 
@@ -20,6 +20,8 @@ export interface PdfOptions {
   chrome?: ResolvedChrome | null;
   /** Texto de la marca de agua (p. ej. «ANULADO»); `null` = sin marca. */
   watermark?: string | null;
+  /** Línea de firma electrónica al pie de cada hoja. */
+  signatureLine?: SignatureLine | null;
 }
 
 /**
@@ -55,6 +57,7 @@ export async function renderPdf(options: PdfOptions): Promise<Buffer> {
     includeLetterhead: options.includeLetterhead !== false,
     mode: 'print',
     watermark: options.watermark ?? null,
+    signatureLine: options.signatureLine ?? null,
   });
 
   return withPage(async (page) => {

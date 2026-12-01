@@ -1,12 +1,13 @@
 import { createPublicKey } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
 import { db } from '../../db/index.js';
 import {
+  documentExportUnlocks,
   documentMessageRecipients,
   documentMessages,
   documentSignatures,
@@ -16,10 +17,17 @@ import {
   signatureCertificates,
   users,
 } from '../../db/schema.js';
-import { assertDocument, canExportDocument } from '../../lib/access.js';
+import {
+  assertDocument,
+  canExportDocument,
+  documentHasSealedSignature,
+} from '../../lib/access.js';
+import { logActivity } from '../../lib/activity.js';
 import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
 import { renderDocumentPdf } from '../../lib/document-pdf.js';
+import { env } from '../../env.js';
 import {
+  AppError,
   badRequest,
   conflict,
   forbidden,
@@ -32,6 +40,7 @@ import { approveAndSeal } from './approve-and-seal.js';
 import { publishInboxEvent, publishRealtimeEvent } from '../realtime/events.js';
 import {
   createSignatureChallenge,
+  findActiveDevice,
   sealSignature,
 } from './signature.js';
 import { assertSignatureAuthorization } from '../token/service.js';
@@ -64,6 +73,15 @@ const signatureSchema = z.object({
   strokes: z.array(z.unknown()).max(20_000).default([]),
   method: z.enum(['drawn', 'typed']).default('drawn'),
   deviceAssertion: z.string().min(20).max(10_000),
+});
+
+const exportUnlockSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .min(20)
+    .max(200)
+    .regex(/^[A-Za-z0-9_-]+$/, 'El código de desbloqueo no es válido'),
 });
 
 const approveAndSignSchema = signatureSchema.extend({
@@ -114,8 +132,9 @@ interface MobileDocument {
   signed: boolean;
   certificateSerial: string | null;
   canSign: boolean;
-  /** Aprobado por mí pero sin firma sellada: falta completar el certificado. */
+  /** Aprobado por mí pero sin firma sellada en esta versión. */
   needsSignature: boolean;
+
   /** El aprobador puede anularlo desde la app con TOTP. */
   canAnnul: boolean;
   annulled: boolean;
@@ -130,7 +149,7 @@ function signedSubquery(userId: string) {
     select sc.serial
     from signature_certificates sc
     inner join document_signatures ds on ds.id = sc.signature_id
-    where ds.document_id = documents.id
+    where ds.message_id = document_messages.id
       and ds.user_id = ${userId}
       and ds.status = 'sealed'
     order by sc.issued_at desc
@@ -144,7 +163,7 @@ function signedAtSubquery(userId: string) {
   return sql<string | null>`(
     select to_char(ds.signed_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
     from document_signatures ds
-    where ds.document_id = documents.id
+    where ds.message_id = document_messages.id
       and ds.user_id = ${userId}
       and ds.status = 'sealed'
     order by ds.signed_at desc
@@ -254,9 +273,11 @@ function needsSignatureFilter(userId: string, q: string | undefined) {
     isNull(documents.deletedAt),
     eq(documentMessages.approvedById, userId),
     isNull(documentMessages.annulledAt),
+    // La firma se evalúa por mensaje/versión: una firma vieja del documento
+    // no debe ocultar que esta versión concreta sigue sin sellar.
     sql`not exists (
       select 1 from document_signatures ds
-      where ds.document_id = documents.id
+      where ds.message_id = document_messages.id
         and ds.user_id = ${userId}
         and ds.status = 'sealed'
     )`,
@@ -622,6 +643,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
       user: toPublicUser(row),
       counts: {
         pending: auth.role === 'admin' ? Number(pendingRow?.count ?? 0) : 0,
+        needsSignature: await countNeedsSignature(auth.sub, undefined),
         received: await countReceived(auth.sub, undefined),
         signed: Number(signedRow?.count ?? 0),
         sent: Number(sentRow?.count ?? 0),
@@ -852,9 +874,10 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     const query = z.object({ sealed: z.enum(['0', '1']).default('0') }).parse(request.query);
 
     const { document } = await assertDocument(auth.sub, id, 'viewer');
-    if (!(await canExportDocument(auth.sub, auth.role, document))) {
-      throw forbidden('No tienes permiso para descargar este PDF');
-    }
+
+    // Este endpoint alimenta el visor de la app: no es una exportación.
+    // La descarga real (PDF/DOCX/HTML desde la web) pasa por el guard de
+    // exportación con firma y desbloqueo por QR.
 
     if (query.sealed === '1') {
       const [sealed] = await db
@@ -896,6 +919,216 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
       .header('Content-Disposition', 'inline; filename="documento.pdf"')
       .send(pdf);
   });
+
+  /**
+   * Primer paso del escaneo: comprueba que el QR pertenece a este usuario y
+   * devuelve los datos del documento para que la app los muestre.
+   */
+  app.post(
+    '/mobile/export-unlock/preview',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request) => {
+      const auth = await authenticate(request);
+      if (!auth.deviceId) {
+        throw forbidden('Este código solo se puede escanear desde la app Firma.');
+      }
+
+      const body = exportUnlockSchema.parse(request.body ?? {});
+      const [row] = await db
+        .select({
+          id: documentExportUnlocks.id,
+          documentId: documentExportUnlocks.documentId,
+          expiresAt: documentExportUnlocks.expiresAt,
+          unlockedAt: documentExportUnlocks.unlockedAt,
+        })
+        .from(documentExportUnlocks)
+        .where(
+          and(
+            eq(documentExportUnlocks.tokenHash, sha256Hex(body.token)),
+            eq(documentExportUnlocks.userId, auth.sub),
+          ),
+        )
+        .limit(1);
+
+      if (!row) {
+        throw new AppError(
+          404,
+          'EXPORT_UNLOCK_NOT_FOUND',
+          'El código no es válido o pertenece a otra cuenta.',
+        );
+      }
+      if (row.expiresAt.getTime() <= Date.now()) {
+        throw new AppError(
+          410,
+          'EXPORT_UNLOCK_EXPIRED',
+          'El código caducó. Genera uno nuevo en la web.',
+        );
+      }
+      if (row.unlockedAt) {
+        throw new AppError(
+          409,
+          'EXPORT_UNLOCK_USED',
+          'Ese código ya se usó. Genera uno nuevo en la web.',
+        );
+      }
+
+      const [document] = await db
+        .select({
+          id: documents.id,
+          title: documents.title,
+          docNumber: documents.docNumber,
+        })
+        .from(documents)
+        .where(and(eq(documents.id, row.documentId), isNull(documents.deletedAt)))
+        .limit(1);
+      if (!document) throw notFound('Documento no encontrado');
+
+      return {
+        requestId: row.id,
+        documentId: document.id,
+        title: document.title,
+        docNumber: document.docNumber,
+        expiresAt: row.expiresAt.toISOString(),
+      };
+    },
+  );
+
+  /**
+   * Canjea el QR y deja la sesión web lista para una única descarga.
+   *
+   * No pide huella ni TOTP: la sesión de la app ya se obtuvo con huella y
+   * Token, y el token del QR solo lo puede canjear el usuario dueño de la
+   * sesión web que lo generó.
+   */
+  app.post(
+    '/mobile/export-unlock',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request) => {
+      const auth = await authenticate(request);
+      if (!auth.deviceId) {
+        throw forbidden('Este código solo se puede escanear desde la app Firma.');
+      }
+
+      const body = exportUnlockSchema.parse(request.body ?? {});
+      const [row] = await db
+        .select()
+        .from(documentExportUnlocks)
+        .where(
+          and(
+            eq(documentExportUnlocks.tokenHash, sha256Hex(body.token)),
+            eq(documentExportUnlocks.userId, auth.sub),
+          ),
+        )
+        .limit(1);
+
+      if (!row) {
+        throw new AppError(
+          404,
+          'EXPORT_UNLOCK_NOT_FOUND',
+          'El código no es válido o pertenece a otra cuenta.',
+        );
+      }
+      if (row.expiresAt.getTime() <= Date.now()) {
+        throw new AppError(
+          410,
+          'EXPORT_UNLOCK_EXPIRED',
+          'El código caducó. Genera uno nuevo en la web.',
+        );
+      }
+      if (row.unlockedAt) {
+        throw new AppError(
+          409,
+          'EXPORT_UNLOCK_USED',
+          'Ese código ya se usó. Genera uno nuevo en la web.',
+        );
+      }
+
+      const [document] = await db
+        .select()
+        .from(documents)
+        .where(and(eq(documents.id, row.documentId), isNull(documents.deletedAt)))
+        .limit(1);
+      if (!document) throw notFound('Documento no encontrado');
+      if (auth.role !== 'admin') {
+        throw new AppError(
+          403,
+          'EXPORT_UNLOCK_ADMIN_ONLY',
+          'Solo un administrador puede desbloquear y exportar este documento.',
+        );
+      }
+
+      if (!(await documentHasSealedSignature(document.id))) {
+        throw new AppError(
+          403,
+          'EXPORT_NOT_SIGNED',
+          'El documento debe estar firmado y sellado para poder exportarse.',
+        );
+      }
+      if (!(await canExportDocument(auth.sub, auth.role, document))) {
+        throw new AppError(
+          403,
+          'EXPORT_FORBIDDEN',
+          'No tienes permiso para exportar este documento.',
+        );
+      }
+
+      const device = await findActiveDevice(auth.sub, auth.deviceId);
+      const now = new Date();
+      const grantExpiresAt = new Date(
+        now.getTime() + env.EXPORT_UNLOCK_GRANT_TTL_SECONDS * 1000,
+      );
+
+      const [claimed] = await db
+        .update(documentExportUnlocks)
+        .set({
+          unlockedAt: now,
+          grantExpiresAt,
+          deviceId: device.id,
+          mobileIp: request.ip,
+          mobileUserAgent: request.headers['user-agent'] ?? null,
+        })
+        .where(
+          and(
+            eq(documentExportUnlocks.id, row.id),
+            isNull(documentExportUnlocks.unlockedAt),
+            gt(documentExportUnlocks.expiresAt, now),
+          ),
+        )
+        .returning({
+          id: documentExportUnlocks.id,
+          grantExpiresAt: documentExportUnlocks.grantExpiresAt,
+        });
+
+      if (!claimed?.grantExpiresAt) {
+        throw conflict('Ese código ya se usó o caducó. Genera uno nuevo en la web.');
+      }
+
+      await publishRealtimeEvent({
+        type: 'export.unlock.granted',
+        userIds: [auth.sub],
+        payload: {
+          requestId: claimed.id,
+          documentId: document.id,
+          documentTitle: document.title,
+          unlockedUntil: claimed.grantExpiresAt.toISOString(),
+        },
+        ts: now.toISOString(),
+      });
+
+      await logActivity(auth.sub, 'document', document.id, 'export-unlock', {
+        requestId: claimed.id,
+        deviceId: device.deviceId,
+      });
+
+      return {
+        ok: true,
+        documentId: document.id,
+        title: document.title,
+        docNumber: document.docNumber,
+        unlockedUntil: claimed.grantExpiresAt.toISOString(),
+      };
+    },
+  );
 
   /** Devuelve el documento al asistente. Decisión exclusiva de la app. */
   app.post('/mobile/inbox/:id/reject', async (request) => {
