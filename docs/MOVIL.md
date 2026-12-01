@@ -464,7 +464,7 @@ reemplazarla:
 | Paquete | `ve.gob.mppef.sirpefoffice.firma` | `ve.gob.mppef.sirpefoffice.firma.dev` |
 | Nombre | SirpefOffice Firma | SirpefOffice Firma Dev |
 | Versión | `0.3.1` | `0.3.1-dev` |
-| API | `https://sirpefoffice.mppef.gob.ve/api/` | `http://10.0.2.2:3101/api/` |
+| API | `http://sirpefoffice.mppef.gob.ve:8090/api/` | `http://10.0.2.2:3101/api/` |
 | Firma | keystore de producción | clave debug |
 | Rama | `main` | `develop` |
 
