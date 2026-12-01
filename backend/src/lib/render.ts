@@ -295,7 +295,10 @@ function designCss(design: DesignTokens, forPdf = false, embed = false): string 
   .doc-page {
     width: var(--page-w);
     min-height: var(--page-h);
-    padding: 0;
+    /* Franja reservada al pie para la línea «FIRMADO ELECTRÓNICAMENTE» del
+       PDF sellado. Se reserva siempre para que el borrador y el firmado
+       conserven exactamente la misma paginación. */
+    padding: 0 0 5mm;
     margin: 0 auto;
     background: var(--doc-bg);
     position: relative;
@@ -330,6 +333,41 @@ function designCss(design: DesignTokens, forPdf = false, embed = false): string 
     line-height: 1;
     text-transform: uppercase;
     white-space: nowrap;
+  }
+
+  /* Línea de firma en la franja inferior reservada. No afecta al flujo: va
+     posicionada de forma absoluta sobre el padding de la hoja. */
+  .doc-signed-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 5mm;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 var(--m-right) 0 var(--m-left);
+    border-top: .5px solid rgba(100, 111, 128, .28);
+    font-family: Helvetica, Arial, sans-serif;
+    font-size: 6.5pt;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    z-index: 3;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .doc-signed-line strong {
+    flex: none;
+    color: #028d05;
+    font-weight: 700;
+  }
+
+  .doc-signed-line span {
+    overflow: hidden;
+    color: #646f80;
+    text-overflow: ellipsis;
   }
 
   .doc-page-top {
@@ -501,7 +539,8 @@ function designCss(design: DesignTokens, forPdf = false, embed = false): string 
       margin: 0;
       width: var(--page-w);
       min-height: var(--page-h);
-      padding: 0;
+      /* Mantiene la franja reservada para la línea de firma también en el PDF. */
+      padding: 0 0 5mm;
       border-radius: 0;
       break-after: page;
       page-break-after: always;
@@ -559,6 +598,22 @@ function escapeHtml(value: string): string {
 function watermarkHtml(text: string | null | undefined): string {
   if (!text) return '';
   return `<div class="doc-watermark" aria-hidden="true"><span>${escapeHtml(text)}</span></div>`;
+}
+
+function signatureLineHtml(line?: SignatureLine | null): string {
+  if (!line) return '';
+  const date = line.signedAt instanceof Date ? line.signedAt : new Date(line.signedAt);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const formatted =
+    `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
+  const label = 'FIRMADO ELECTRÓNICAMENTE';
+  const details = ` · ${line.signerName} · Serie ${line.serial} · ${formatted}`;
+  return (
+    `<div class="doc-signed-line" aria-label="Firma electrónica">` +
+    `<strong>${escapeHtml(label)}</strong><span>${escapeHtml(details)}</span></div>`
+  );
 }
 
 /**
@@ -626,6 +681,14 @@ export interface RenderOptions {
   chrome?: ResolvedChrome | null;
   /** Texto de la marca de agua (p. ej. «ANULADO»); `null` = sin marca. */
   watermark?: string | null;
+  /** Línea de firma electrónica que se pinta en la franja inferior. */
+  signatureLine?: SignatureLine | null;
+}
+
+export interface SignatureLine {
+  signerName: string;
+  serial: string;
+  signedAt: Date | string;
 }
 
 /**
@@ -778,6 +841,7 @@ export function buildDocumentHtml(options: RenderOptions): string {
   <div class="doc-page" data-page="1">
     ${watermarkHtml(options.watermark)}
     ${pageContent}
+    ${signatureLineHtml(options.signatureLine)}
   </div>
 </body>
 </html>`;
@@ -837,6 +901,7 @@ export function buildPaginatedDocumentHtml(options: PaginatedRenderOptions): str
         <div class="doc-page-bottom">
           ${footerBand || legacyFooter}
         </div>
+        ${signatureLineHtml(options.signatureLine)}
       </section>`;
   });
 

@@ -1,5 +1,8 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+
+import { and, desc, eq, isNull, lt } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import QRCode from 'qrcode';
 import { z } from 'zod';
 
 import type { ChromeConfig, DesignTokens, ResolvedChrome } from '@sirpefoffice/shared';
@@ -11,16 +14,39 @@ import {
 } from '@sirpefoffice/shared';
 
 import { db } from '../../db/index.js';
-import { designs, documentVersions, documents, templates } from '../../db/schema.js';
-import { assertDocument, canExportDocument } from '../../lib/access.js';
+import {
+  designs,
+  documentExportUnlocks,
+  documentMessages,
+  documentSignatures,
+  documentVersions,
+  documents,
+  signatureCertificates,
+  templates,
+  users,
+} from '../../db/schema.js';
+import {
+  assertDocument,
+  assertExportAccess,
+  canExportDocument,
+  consumeExportGrant,
+  documentHasSealedSignature,
+  getExportAccess,
+  userHasActiveSigningDevice,
+} from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
 import { authenticate } from '../../lib/auth-guard.js';
 import { pendingNumberForDocument } from '../../lib/counter.js';
-import { forbidden, notFound } from '../../lib/errors.js';
+import { env } from '../../env.js';
+import { AppError, notFound } from '../../lib/errors.js';
 import { renderDocumentHtml } from '../../lib/document-html.js';
-import { buildDocumentHtml, interpolateDoc } from '../../lib/render.js';
+import { buildDocumentHtml, interpolateDoc, type SignatureLine } from '../../lib/render.js';
+import { sha256Hex } from '../../lib/stable-json.js';
 import { renderDocx } from '../../export/docx.js';
 import { renderPdf } from '../../export/pdf.js';
+
+/** Payload que viaja dentro del QR. La app Firma lo valida antes de canjearlo. */
+const EXPORT_QR_SCHEME = 'sirpef://export-unlock';
 
 const formatSchema = z.object({ format: z.enum(['pdf', 'docx', 'html']) });
 
@@ -42,6 +68,48 @@ async function resolveDesign(designId: string | null): Promise<DesignTokens> {
     .where(and(eq(designs.id, designId), isNull(designs.deletedAt)))
     .limit(1);
   return design?.tokens ?? DEFAULT_DESIGN_TOKENS;
+}
+
+/**
+ * Firma sellada de una versión concreta del documento. La línea del pie solo
+ * se pinta si esa versión tiene un certificado válido.
+ */
+async function loadSignatureLine(
+  documentId: string,
+  version: number,
+): Promise<SignatureLine | null> {
+  const [row] = await db
+    .select({
+      signerName: users.name,
+      serial: signatureCertificates.serial,
+      signedAt: documentSignatures.signedAt,
+    })
+    .from(documentSignatures)
+    .innerJoin(
+      signatureCertificates,
+      eq(signatureCertificates.signatureId, documentSignatures.id),
+    )
+    .innerJoin(users, eq(users.id, documentSignatures.userId))
+    .innerJoin(
+      documentMessages,
+      eq(documentMessages.id, documentSignatures.messageId),
+    )
+    .where(
+      and(
+        eq(documentSignatures.documentId, documentId),
+        eq(documentSignatures.status, 'sealed'),
+        eq(documentMessages.documentVersion, version),
+      ),
+    )
+    .orderBy(desc(documentSignatures.signedAt))
+    .limit(1);
+
+  if (!row) return null;
+  return {
+    signerName: row.signerName,
+    serial: row.serial,
+    signedAt: row.signedAt,
+  };
 }
 
 interface ChromeSourceRow {
@@ -82,19 +150,21 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
 
     const { document } = await assertDocument(user.sub, params.id, 'viewer');
 
-    // El administrador exporta lo que puede; el asistente solo cuando el
-    // jefe autorizó la exportación al aprobar el envío.
-    if (!(await canExportDocument(user.sub, user.role, document))) {
-      throw forbidden(
-        'Necesitas que el administrador autorice la exportación de este documento',
-      );
-    }
+    // Firma sellada + permiso + desbloqueo de esta sesión. Sin los tres no
+    // se genera ningún archivo, aunque la interfaz los ofrezca por error.
+    const { grantId } = await assertExportAccess({
+      userId: user.sub,
+      role: user.role,
+      document,
+      sessionId: user.sid,
+    });
 
     const { design, chrome } = await resolveDocumentChrome(document);
 
     // Un borrador aún no tiene número: se muestra el previsto con la marca
     // `(previsto)` para que el PDF no quede con el hueco vacío.
     const pendingNumber = await pendingNumberForDocument(document);
+    const signatureLine = await loadSignatureLine(document.id, document.version);
 
     const base = {
       content: document.content,
@@ -104,11 +174,14 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
       title: document.title,
       // Los memos anulados y los rechazos definitivos llevan su marca de agua.
       watermark: documentWatermark(document.status),
+      // Si esta versión está firmada, la línea aparece en el pie.
+      signatureLine,
     };
 
     switch (format) {
       case 'html': {
         const html = await renderDocumentHtml({ ...base, includeLetterhead: true });
+        if (grantId) await consumeExportGrant(grantId);
         await logActivity(user.sub, 'document', params.id, 'export', {
           format,
           version: document.version,
@@ -123,6 +196,7 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
       }
       case 'pdf': {
         const buffer = await renderPdf({ ...base, includeLetterhead: true });
+        if (grantId) await consumeExportGrant(grantId);
         await logActivity(user.sub, 'document', params.id, 'export', {
           format,
           version: document.version,
@@ -140,6 +214,7 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
           ...base,
           interpolated: interpolateDoc(document.content, document.data),
         });
+        if (grantId) await consumeExportGrant(grantId);
         await logActivity(user.sub, 'document', params.id, 'export', {
           format,
           version: document.version,
@@ -155,6 +230,155 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
       default:
         throw notFound('Formato no soportado');
     }
+  });
+
+  /**
+   * Estado de exportación para la sesión web actual.
+   *
+   * No crea nada: la interfaz lo consulta al abrir el documento, al volver a
+   * la pestaña y mientras espera a que el teléfono escanee el QR.
+   */
+  app.get('/:id/export-access', async (request) => {
+    const user = await authenticate(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const { document } = await assertDocument(user.sub, id, 'viewer');
+
+    return getExportAccess({
+      userId: user.sub,
+      role: user.role,
+      document,
+      sessionId: user.sid,
+    });
+  });
+
+  /**
+   * Crea el QR de desbloqueo. El token es de un solo uso y solo lo puede
+   * canjear el teléfono del mismo usuario.
+   */
+  app.post(
+    '/:id/export-unlock',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request) => {
+      const user = await authenticate(request);
+      const { id } = z.object({ id: z.uuid() }).parse(request.params);
+      const { document } = await assertDocument(user.sub, id, 'viewer');
+
+      if (!env.EXPORT_UNLOCK_ENABLED) {
+        throw new AppError(
+          409,
+          'EXPORT_UNLOCK_DISABLED',
+          'El desbloqueo por QR está desactivado en este servidor.',
+        );
+      }
+      if (user.role !== 'admin') {
+        throw new AppError(
+          403,
+          'EXPORT_UNLOCK_ADMIN_ONLY',
+          'Solo un administrador puede desbloquear y exportar este documento.',
+        );
+      }
+      if (!user.sid) {
+        throw new AppError(
+          403,
+          'EXPORT_UNLOCK_SESSION',
+          'Vuelve a iniciar sesión para desbloquear la exportación.',
+        );
+      }
+      if (!(await documentHasSealedSignature(document.id))) {
+        throw new AppError(
+          403,
+          'EXPORT_NOT_SIGNED',
+          'El documento debe estar firmado y sellado para poder exportarse.',
+        );
+      }
+      if (!(await canExportDocument(user.sub, user.role, document))) {
+        throw new AppError(
+          403,
+          'EXPORT_FORBIDDEN',
+          'No tienes permiso para exportar este documento.',
+        );
+      }
+      if (!(await userHasActiveSigningDevice(user.sub))) {
+        throw new AppError(
+          400,
+          'EXPORT_UNLOCK_DEVICE',
+          'Vincula un teléfono de firma antes de desbloquear la exportación.',
+        );
+      }
+
+      // Limpieza oportunista: los códigos de más de un día ya no sirven.
+      const now = new Date();
+      await db
+        .delete(documentExportUnlocks)
+        .where(
+          lt(documentExportUnlocks.expiresAt, new Date(now.getTime() - 86_400_000)),
+        );
+
+      const token = randomBytes(32).toString('base64url');
+      const expiresAt = new Date(
+        now.getTime() + env.EXPORT_UNLOCK_REQUEST_TTL_SECONDS * 1000,
+      );
+
+      const [row] = await db
+        .insert(documentExportUnlocks)
+        .values({
+          tokenHash: sha256Hex(token),
+          documentId: document.id,
+          userId: user.sub,
+          sessionId: user.sid,
+          expiresAt,
+          ip: request.ip,
+          userAgent: request.headers['user-agent'] ?? null,
+        })
+        .returning({ id: documentExportUnlocks.id });
+
+      if (!row) {
+        throw new AppError(
+          500,
+          'EXPORT_UNLOCK_FAILED',
+          'No se pudo generar el código de desbloqueo. Inténtalo de nuevo.',
+        );
+      }
+
+      const qrPayload = `${EXPORT_QR_SCHEME}?t=${encodeURIComponent(token)}`;
+      const qrDataUrl = await QRCode.toDataURL(qrPayload, {
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 320,
+        color: { dark: '#0b1220', light: '#ffffff' },
+      });
+
+      return {
+        requestId: row.id,
+        qrDataUrl,
+        // La app también puede leer el token si el QR se abre desde el mismo
+        // equipo; la web solo usa la imagen.
+        qrPayload,
+        expiresAt: expiresAt.toISOString(),
+      };
+    },
+  );
+
+  /** Cancela el QR pendiente al cerrar la tarjeta o cambiar de documento. */
+  app.delete('/:id/export-unlock/:requestId', async (request) => {
+    const user = await authenticate(request);
+    const params = z
+      .object({ id: z.uuid(), requestId: z.uuid() })
+      .parse(request.params);
+
+    await db
+      .update(documentExportUnlocks)
+      .set({ expiresAt: new Date() })
+      .where(
+        and(
+          eq(documentExportUnlocks.id, params.requestId),
+          eq(documentExportUnlocks.documentId, params.id),
+          eq(documentExportUnlocks.userId, user.sub),
+          isNull(documentExportUnlocks.unlockedAt),
+        ),
+      );
+
+    return { ok: true };
   });
 
   /**
@@ -183,13 +407,17 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
     const isThumbnail = embed === '1';
     const isPreview = preview === '1';
 
-    // El documento completo es una exportación: requiere autorización.
+    // El documento completo es una exportación: firma + permiso + desbloqueo.
+    let grantId: string | null = null;
     if (!isThumbnail && !isPreview) {
-      if (!(await canExportDocument(user.sub, user.role, document))) {
-        throw forbidden(
-          'Necesitas que el administrador autorice la exportación de este documento',
-        );
-      }
+      grantId = (
+        await assertExportAccess({
+          userId: user.sub,
+          role: user.role,
+          document,
+          sessionId: user.sid,
+        })
+      ).grantId;
     }
 
     const renderOptions = {
@@ -200,6 +428,7 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
       title: document.title,
       includeLetterhead: true,
       watermark: documentWatermark(document.status),
+      signatureLine: await loadSignatureLine(document.id, document.version),
     };
 
     let html: string;
@@ -220,6 +449,8 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
         html = buildDocumentHtml(renderOptions);
       }
     }
+
+    if (grantId) await consumeExportGrant(grantId);
 
     return reply.header('Content-Type', 'text/html; charset=utf-8').send(html);
   });
@@ -243,12 +474,16 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
 
     const { document } = await assertDocument(user.sub, params.id, 'viewer');
 
+    let grantId: string | null = null;
     if (embed !== '1' && preview !== '1') {
-      if (!(await canExportDocument(user.sub, user.role, document))) {
-        throw forbidden(
-          'Necesitas que el administrador autorice la exportación de este documento',
-        );
-      }
+      grantId = (
+        await assertExportAccess({
+          userId: user.sub,
+          role: user.role,
+          document,
+          sessionId: user.sid,
+        })
+      ).grantId;
     }
 
     const [snapshot] = await db
@@ -275,6 +510,7 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
     const pendingNumber = await pendingNumberForDocument(document);
     // El historial de un memo anulado o rechazado conserva la marca de agua.
     const watermark = documentWatermark(document.status);
+    const signatureLine = await loadSignatureLine(params.id, params.version);
 
     const html =
       embed === '1'
@@ -287,6 +523,7 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
             includeLetterhead: true,
             embed: true,
             watermark,
+            signatureLine,
           })
         : await renderDocumentHtml({
             content: snapshot.content,
@@ -296,7 +533,10 @@ export async function exportRoutes(app: FastifyInstance): Promise<void> {
             title: snapshot.title || document.title,
             includeLetterhead: true,
             watermark,
+            signatureLine,
           });
+
+    if (grantId) await consumeExportGrant(grantId);
 
     return reply.header('Content-Type', 'text/html; charset=utf-8').send(html);
   });

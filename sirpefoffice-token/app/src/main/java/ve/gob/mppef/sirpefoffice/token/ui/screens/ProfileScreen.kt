@@ -63,11 +63,13 @@ fun ProfileScreen(
     onReset: () -> Unit,
     onUnpair: () -> Unit,
     onLogout: () -> Unit,
+    onLogin: () -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     val user = state.user
     val status = state.status
+    val hasSession = state.session != null
 
     Scaffold(
         containerColor = Color(0xFFF7F9FC),
@@ -229,7 +231,7 @@ fun ProfileScreen(
                             containerColor = Color(0xFFE9F1FA),
                             contentColor = Ink,
                         ),
-                        enabled = status?.paired == true && !state.loading,
+                        enabled = status?.paired == true && !state.loading && hasSession,
                     ) {
                         Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -257,18 +259,37 @@ fun ProfileScreen(
                         color = Slate,
                     )
                     Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = onLogout,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFDECEB),
-                            contentColor = Danger,
-                        ),
-                    ) {
-                        Icon(Icons.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Cerrar sesión", fontWeight = FontWeight.Bold)
+                    if (hasSession) {
+                        Button(
+                            onClick = onLogout,
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFDECEB),
+                                contentColor = Danger,
+                            ),
+                        ) {
+                            Icon(Icons.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cerrar sesión", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Text(
+                            "Sin sesión no se puede consultar el estado ni desvincular el Token, pero el código sigue funcionando.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Slate,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = onLogin,
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Indigo),
+                        ) {
+                            Icon(Icons.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Iniciar sesión", fontWeight = FontWeight.Bold)
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
@@ -279,7 +300,7 @@ fun ProfileScreen(
                             containerColor = Color(0xFFFDECEB),
                             contentColor = Danger,
                         ),
-                        enabled = status?.paired == true && !state.loading,
+                        enabled = status?.paired == true && !state.loading && hasSession,
                     ) {
                         Icon(Icons.Outlined.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))

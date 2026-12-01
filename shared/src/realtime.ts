@@ -59,19 +59,28 @@ export const MOBILE_REALTIME_EVENT_TYPES = [
   'mobile.device.revoked',
 ] as const;
 
+/** Eventos de desbloqueo de exportación (web ↔ teléfono de firma). */
+export const EXPORT_REALTIME_EVENT_TYPES = [
+  /** El teléfono escaneó el QR y la sesión web ya puede exportar. */
+  'export.unlock.granted',
+] as const;
+
 export const REALTIME_EVENT_TYPES = [
   ...INBOX_REALTIME_EVENT_TYPES,
   ...DOCUMENT_REALTIME_EVENT_TYPES,
   ...MOBILE_REALTIME_EVENT_TYPES,
+  ...EXPORT_REALTIME_EVENT_TYPES,
 ] as const;
 
 export type InboxRealtimeEventType = (typeof INBOX_REALTIME_EVENT_TYPES)[number];
 export type DocumentRealtimeEventType = (typeof DOCUMENT_REALTIME_EVENT_TYPES)[number];
 export type MobileRealtimeEventType = (typeof MOBILE_REALTIME_EVENT_TYPES)[number];
+export type ExportRealtimeEventType = (typeof EXPORT_REALTIME_EVENT_TYPES)[number];
 export type RealtimeEventType =
   | InboxRealtimeEventType
   | DocumentRealtimeEventType
-  | MobileRealtimeEventType;
+  | MobileRealtimeEventType
+  | ExportRealtimeEventType;
 
 export type DocumentRealtimeChange =
   | 'create'
@@ -117,10 +126,20 @@ export interface MobileRealtimeEventPayload {
   deviceId: string;
 }
 
+/** Datos del desbloqueo de exportación recién concedido. */
+export interface ExportRealtimeEventPayload {
+  requestId: string;
+  documentId: string;
+  documentTitle: string;
+  /** Hasta cuándo la sesión web puede descargar. */
+  unlockedUntil: string;
+}
+
 export type RealtimeEventPayload =
   | InboxRealtimeEventPayload
   | DocumentRealtimeEventPayload
-  | MobileRealtimeEventPayload;
+  | MobileRealtimeEventPayload
+  | ExportRealtimeEventPayload;
 
 /**
  * Evento tal y como viaja por PostgreSQL. `userIds` decide quién lo recibe:
@@ -147,10 +166,18 @@ export type MobileRealtimeEvent = {
   ts: string;
 };
 
+export type ExportRealtimeEvent = {
+  type: ExportRealtimeEventType;
+  userIds: string[];
+  payload: ExportRealtimeEventPayload;
+  ts: string;
+};
+
 export type RealtimeEvent =
   | InboxRealtimeEvent
   | DocumentRealtimeEvent
-  | MobileRealtimeEvent;
+  | MobileRealtimeEvent
+  | ExportRealtimeEvent;
 
 /** Lo que llega al navegador: el evento sin la lista de destinatarios. */
 export type InboxRealtimeMessage = {
@@ -171,10 +198,17 @@ export type MobileRealtimeMessage = {
   ts: string;
 };
 
+export type ExportRealtimeMessage = {
+  type: ExportRealtimeEventType;
+  payload: ExportRealtimeEventPayload;
+  ts: string;
+};
+
 export type RealtimeMessage =
   | InboxRealtimeMessage
   | DocumentRealtimeMessage
-  | MobileRealtimeMessage;
+  | MobileRealtimeMessage
+  | ExportRealtimeMessage;
 
 /** ¿El evento afecta a la bandeja? */
 export function isInboxRealtimeEvent(type: RealtimeEventType): type is InboxRealtimeEventType {
@@ -195,6 +229,13 @@ export function isMobileRealtimeEvent(
   return type.startsWith('mobile.');
 }
 
+/** ¿El evento afecta al desbloqueo de exportación? */
+export function isExportRealtimeEvent(
+  type: RealtimeEventType,
+): type is ExportRealtimeEventType {
+  return type.startsWith('export.');
+}
+
 /** Estrecha un mensaje a los eventos de bandeja. */
 export function isInboxMessage(
   message: RealtimeMessage,
@@ -207,4 +248,11 @@ export function isDocumentMessage(
   message: RealtimeMessage,
 ): message is DocumentRealtimeMessage {
   return isDocumentRealtimeEvent(message.type);
+}
+
+/** Estrecha un mensaje a los eventos de desbloqueo de exportación. */
+export function isExportMessage(
+  message: RealtimeMessage,
+): message is ExportRealtimeMessage {
+  return isExportRealtimeEvent(message.type);
 }

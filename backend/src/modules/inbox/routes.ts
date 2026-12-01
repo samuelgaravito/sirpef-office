@@ -19,8 +19,8 @@ import {
 import {
   assertDocument,
   assertDocumentMutable,
-  canExportDocument,
   getDocumentAccess,
+  getExportAccess,
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
 import { assertDocumentDataComplete } from '../../lib/document-data.js';
@@ -518,6 +518,13 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       .orderBy(desc(documentSignatures.signedAt))
       .limit(1);
 
+    const exportAccess = await getExportAccess({
+      userId: user.sub,
+      role: user.role,
+      document: docRow.doc,
+      sessionId: user.sid,
+    });
+
     return {
       ...serializeMessage(
         row as MessageListRow,
@@ -539,7 +546,8 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       rejectedReason: message.rejectedReason,
       allowSenderEdit: message.allowSenderEdit,
       allowSenderExport: message.allowSenderExport,
-      canExport: await canExportDocument(user.sub, user.role, docRow.doc),
+      canExport: exportAccess.allowed,
+      exportAccess,
       canApprove,
       canAnnul,
       isRecipient,

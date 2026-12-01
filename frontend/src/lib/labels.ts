@@ -25,7 +25,7 @@ export const STATUS_LABELS: Record<DocumentStatus, string> = {
 
 /** Motivo por el que no se puede exportar (el administrador debe autorizarlo). */
 export const EXPORT_FORBIDDEN_MESSAGE =
-  'Necesitas que el administrador autorice la exportación de este documento';
+  'Solo el administrador que aprobó el envío o un administrador destinatario puede exportar este documento';
 
 /** Aviso de que el estado del documento solo lo cambian los administradores. */
 export const STATUS_ADMIN_ONLY_MESSAGE =

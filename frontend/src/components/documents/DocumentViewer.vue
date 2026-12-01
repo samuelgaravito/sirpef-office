@@ -17,6 +17,8 @@ const props = withDefaults(
     version?: number;
     updatedAt?: string | null;
     designUpdatedAt?: string | null;
+    signatureSerial?: string | null;
+    signatureSignedAt?: string | null;
     tokens?: DesignTokens | null;
     title?: string;
     /** Permite ampliar el visor (por ejemplo, en pantalla completa). */
@@ -76,7 +78,14 @@ const fitScale = computed(() => {
 const scale = computed(() => fitScale.value * zoom.value);
 
 const cacheKey = computed(() =>
-  [props.documentId, props.version ?? 0, props.updatedAt ?? '', props.designUpdatedAt ?? ''].join(':'),
+  [
+    props.documentId,
+    props.version ?? 0,
+    props.updatedAt ?? '',
+    props.designUpdatedAt ?? '',
+    props.signatureSerial ?? '',
+    props.signatureSignedAt ?? '',
+  ].join(':'),
 );
 
 const pagesLabel = computed(() =>
@@ -152,7 +161,13 @@ function fit(): void {
 
 watch(() => props.documentId, () => void load());
 watch(
-  [() => props.version, () => props.updatedAt, () => props.designUpdatedAt],
+  [
+    () => props.version,
+    () => props.updatedAt,
+    () => props.designUpdatedAt,
+    () => props.signatureSerial,
+    () => props.signatureSignedAt,
+  ],
   () => void load(),
 );
 

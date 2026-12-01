@@ -1,6 +1,7 @@
 package ve.gob.mppef.sirpefoffice.firma.ui.screens
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCode2
@@ -48,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +72,7 @@ import ve.gob.mppef.sirpefoffice.firma.ui.TotpAction
 import ve.gob.mppef.sirpefoffice.firma.ui.UiState
 import ve.gob.mppef.sirpefoffice.firma.ui.components.SignatureDialog
 import ve.gob.mppef.sirpefoffice.firma.ui.components.TotpDialog
+import ve.gob.mppef.sirpefoffice.firma.ui.components.focusBringIntoViewOnIme
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Background
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Danger
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Indigo
@@ -102,6 +110,8 @@ fun DocumentScreen(
 ) {
     val document = state.selected
     var showSignature by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     Scaffold(
         containerColor = Color(0xFFEFF3F8),
@@ -154,18 +164,21 @@ fun DocumentScreen(
             )
         },
         bottomBar = {
-            DocumentBottomBar(
-                state = state,
-                onApprove = { onApprove(activity) },
-                onSignApproved = { onSignApproved(activity) },
-                onRetry = { onRetry(activity) },
-                onReject = onReject,
-            )
+            if (!imeVisible) {
+                DocumentBottomBar(
+                    state = state,
+                    onApprove = { onApprove(activity) },
+                    onSignApproved = { onSignApproved(activity) },
+                    onRetry = { onRetry(activity) },
+                    onReject = onReject,
+                )
+            }
         },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -529,7 +542,7 @@ private fun SignatureSection(
                     )
                 }
 
-                state.decision == DocumentDecision.NONE -> {
+                document.canSign && state.decision == DocumentDecision.NONE -> {
                     Text(
                         "Elige primero si apruebas o rechazas el envío.",
                         style = MaterialTheme.typography.bodySmall,
@@ -537,7 +550,7 @@ private fun SignatureSection(
                     )
                 }
 
-                state.decision == DocumentDecision.REJECT -> {
+                document.canSign && state.decision == DocumentDecision.REJECT -> {
                     Text(
                         "Completa el motivo del rechazo para devolver el documento.",
                         style = MaterialTheme.typography.bodySmall,
@@ -598,6 +611,14 @@ private fun SignatureSection(
                             .padding(18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        if (document.needsSignature) {
+                            Text(
+                                "Este documento ya fue aprobado. Solo falta tu firma electrónica.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Slate,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
                         Box(
                             Modifier
                                 .size(42.dp)
@@ -724,7 +745,9 @@ private fun RejectSection(
             TextField(
                 value = state.rejectReason,
                 onValueChange = onReason,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusBringIntoViewOnIme(),
                 minLines = 3,
                 placeholder = { Text("Explica qué debe corregir el asistente…") },
             )
@@ -771,86 +794,123 @@ private fun ApproverActions(
     onEmergency: () -> Unit,
 ) {
     val document = state.selected ?: return
+    var expanded by rememberSaveable(document.id) { mutableStateOf(false) }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = White,
     ) {
         Column(Modifier.padding(16.dp)) {
-            Text(
-                "ACCIONES DEL APROBADOR",
-                style = MaterialTheme.typography.labelSmall,
-                color = Slate,
-                fontWeight = FontWeight.Bold,
-            )
-
-            if (document.annulled) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Documento anulado. Conserva su número y su sello, pero ya no se muestra a los destinatarios.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Danger,
-                )
-            } else if (document.canAnnul) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Anular documento",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Ink,
-                )
-                Text(
-                    "Requiere el código de SirpefOffice Token. El número y el sello se conservan.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Slate,
-                )
-                Spacer(Modifier.height(8.dp))
-                TextField(
-                    value = state.annulReason,
-                    onValueChange = onAnnulReason,
-                    label = { Text("Motivo (opcional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.signing,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onAnnul,
-                    enabled = !state.signing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Anular con Token")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "ACCIONES DEL APROBADOR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Slate,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (expanded) "Anular o editar por emergencia" else "Toca para ver más",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Slate,
+                    )
                 }
+                Text(
+                    if (expanded) "Ver menos" else "Ver más",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Indigo,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Ver menos" else "Ver más",
+                    tint = Indigo,
+                )
             }
 
-            if (document.canEmergencyEdit) {
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "Edición de emergencia",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Ink,
-                )
-                Text(
-                    "Autoriza desde aquí y luego edita en la web durante 30 minutos. " +
-                        "La firma anterior quedará invalidada y habrá que reaprobar.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Slate,
-                )
-                Spacer(Modifier.height(8.dp))
-                TextField(
-                    value = state.emergencyReason,
-                    onValueChange = onEmergencyReason,
-                    label = { Text("Motivo (mínimo 10 caracteres)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.signing,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onEmergency,
-                    enabled = !state.signing && state.emergencyReason.trim().length >= 10,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Autorizar edición")
+            AnimatedVisibility(visible = expanded) {
+                Column {
+                    if (document.annulled) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Documento anulado. Conserva su número y su sello, pero ya no se muestra a los destinatarios.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Danger,
+                        )
+                    } else if (document.canAnnul) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Anular documento",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Ink,
+                        )
+                        Text(
+                            "Requiere el código de SirpefOffice Token. El número y el sello se conservan.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Slate,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextField(
+                            value = state.annulReason,
+                            onValueChange = onAnnulReason,
+                            label = { Text("Motivo (opcional)") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusBringIntoViewOnIme(),
+                            enabled = !state.signing,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onAnnul,
+                            enabled = !state.signing,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Anular con Token")
+                        }
+                    }
+
+                    if (document.canEmergencyEdit) {
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "Edición de emergencia",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Ink,
+                        )
+                        Text(
+                            "Autoriza desde aquí y luego edita en la web durante 30 minutos. " +
+                                "La firma anterior quedará invalidada y habrá que reaprobar.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Slate,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextField(
+                            value = state.emergencyReason,
+                            onValueChange = onEmergencyReason,
+                            label = { Text("Motivo (mínimo 10 caracteres)") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusBringIntoViewOnIme(),
+                            enabled = !state.signing,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onEmergency,
+                            enabled = !state.signing && state.emergencyReason.trim().length >= 10,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Autorizar edición")
+                        }
+                    }
                 }
             }
         }

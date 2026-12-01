@@ -31,6 +31,7 @@ const INK = rgb(0.06, 0.09, 0.16);
 const INDIGO = rgb(0.31, 0.27, 0.9);
 const MUTED = rgb(0.39, 0.45, 0.55);
 const LIGHT = rgb(0.96, 0.97, 0.99);
+const SIGNED_GREEN = rgb(2 / 255, 141 / 255, 5 / 255);
 
 function formatDate(date: Date): string {
   return new Intl.DateTimeFormat('es-VE', {
@@ -112,6 +113,66 @@ function drawField(
   drawParagraph(page, value, x, y - 13, regular, 10, width, 12);
 }
 
+/** Altura de la franja reservada al pie de cada hoja (5 mm). */
+const SIGNATURE_LINE_HEIGHT = (5 / 25.4) * 72;
+
+function compactSignatureDate(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
+}
+
+/**
+ * Dibuja la línea de firma electrónica en la franja que el HTML reserva al
+ * pie. Se ejecuta antes de calcular el SHA-256 del PDF sellado, así que el
+ * certificado cubre también esta marca.
+ */
+function drawElectronicSignatureLine(
+  page: PDFPage,
+  data: SignatureCertificateData,
+  bold: PDFFont,
+  regular: PDFFont,
+): void {
+  const { width } = page.getSize();
+  const label = 'FIRMADO ELECTRÓNICAMENTE';
+  let details = ` · ${data.signerName} · Serie ${data.serial} · ${compactSignatureDate(data.signedAt)}`;
+  const maxWidth = width - 96;
+  let size = 6.5;
+
+  const fits = () =>
+    bold.widthOfTextAtSize(label, size) + regular.widthOfTextAtSize(details, size) <= maxWidth;
+
+  while (size > 5 && !fits()) size -= 0.25;
+  if (!fits()) {
+    const available = maxWidth - bold.widthOfTextAtSize(label, size);
+    while (details.length > 0 && regular.widthOfTextAtSize(`${details}…`, size) > available) {
+      details = details.slice(0, -1);
+    }
+    details = `${details}…`;
+  }
+
+  page.drawLine({
+    start: { x: 48, y: SIGNATURE_LINE_HEIGHT },
+    end: { x: width - 48, y: SIGNATURE_LINE_HEIGHT },
+    thickness: 0.5,
+    color: rgb(0.86, 0.88, 0.93),
+  });
+  page.drawText(label, {
+    x: 48,
+    y: 5,
+    size,
+    font: bold,
+    color: SIGNED_GREEN,
+  });
+  page.drawText(details, {
+    x: 48 + bold.widthOfTextAtSize(label, size),
+    y: 5,
+    size,
+    font: regular,
+    color: MUTED,
+  });
+}
+
 /** Añade una hoja de firmas al final del PDF original. */
 export async function appendSignaturePage(
   pdfBytes: Buffer,
@@ -123,6 +184,12 @@ export async function appendSignaturePage(
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const mono = await pdf.embedFont(StandardFonts.Courier);
   const { width, height } = page.getSize();
+
+  // La franja inferior ya está reservada por el HTML. Rellenarla solo en el
+  // PDF sellado; el borrador conserva la misma maquetación con la franja vacía.
+  for (const pdfPage of pdf.getPages()) {
+    drawElectronicSignatureLine(pdfPage, data, bold, regular);
+  }
 
   // Cabecera
   page.drawRectangle({

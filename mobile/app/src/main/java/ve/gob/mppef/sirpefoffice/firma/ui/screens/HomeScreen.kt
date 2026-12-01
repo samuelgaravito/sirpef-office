@@ -1,6 +1,5 @@
 package ve.gob.mppef.sirpefoffice.firma.ui.screens
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -75,7 +75,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -116,8 +115,8 @@ fun HomeScreen(
     onPage: (Int) -> Unit,
     onDocument: (MobileDocument) -> Unit,
     onProfile: () -> Unit,
+    onScan: () -> Unit,
 ) {
-    val context = LocalContext.current
     val user = state.user
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
@@ -178,32 +177,32 @@ fun HomeScreen(
             ),
         ) {
             item {
-                // Cabecera y filtros comparten el mismo ítem: así el LazyColumn
-                // no puede medir los filtros contra el alto restante ni dejar
-                // un hueco entre la cabecera y las tarjetas.
-                Column {
-                    VaultHeader(
-                        name = user?.name ?: "Usuario",
-                        role = user?.role ?: "member",
-                        pending = state.counts.pending,
-                        received = state.counts.received,
-                        signed = state.counts.signed,
-                        search = state.search,
-                        loading = state.loading,
-                        compact = compact,
-                        onSearch = onSearch,
-                        onSearchFocusChanged = { searchFocused = it },
-                        onRefresh = onRefresh,
-                        onPending = { onFilter(DocumentFilter.PENDING) },
-                        onReceived = { onFilter(DocumentFilter.RECEIVED) },
-                        onSigned = { onFilter(DocumentFilter.SIGNED) },
+                VaultHeader(
+                    name = user?.name ?: "Usuario",
+                    role = user?.role ?: "member",
+                    pending = state.counts.pending,
+                    needsSignature = state.counts.needsSignature,
+                    received = state.counts.received,
+                    signed = state.counts.signed,
+                    search = state.search,
+                    loading = state.loading,
+                    compact = compact,
+                    onSearch = onSearch,
+                    onSearchFocusChanged = { searchFocused = it },
+                    onRefresh = onRefresh,
+                    onNeedsSignature = { onFilter(DocumentFilter.NEEDS_SIGNATURE) },
+                    onPending = { onFilter(DocumentFilter.PENDING) },
+                    onReceived = { onFilter(DocumentFilter.RECEIVED) },
+                    onSigned = { onFilter(DocumentFilter.SIGNED) },
+                )
+            }
+
+            if (!compact) {
+                item {
+                    FilterRow(
+                        selected = state.filter,
+                        onFilter = onFilter,
                     )
-                    if (!compact) {
-                        FilterRow(
-                            selected = state.filter,
-                            onFilter = onFilter,
-                        )
-                    }
                 }
             }
 
@@ -249,13 +248,7 @@ fun HomeScreen(
         if (dockVisible) {
             HomeDock(
                 onDocuments = { onFilter(DocumentFilter.ALL) },
-                onAdd = {
-                    Toast.makeText(
-                        context,
-                        "La importación de PDFs llegará en la próxima versión.",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                },
+                onAdd = onScan,
                 onProfile = onProfile,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -268,6 +261,7 @@ private fun VaultHeader(
     name: String,
     role: String,
     pending: Int,
+    needsSignature: Int,
     received: Int,
     signed: Int,
     search: String,
@@ -276,6 +270,7 @@ private fun VaultHeader(
     onSearch: (String) -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
+    onNeedsSignature: () -> Unit,
     onPending: () -> Unit,
     onReceived: () -> Unit,
     onSigned: () -> Unit,
@@ -297,6 +292,7 @@ private fun VaultHeader(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
             .background(
                 Brush.linearGradient(
                     listOf(Color(0xFF02152E), Ink, InkSoft),
@@ -444,7 +440,24 @@ private fun VaultHeader(
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MetricCard(
-                            title = "Acción requerida",
+                            title = "Por firmar",
+                            value = needsSignature,
+                            caption = "pendientes",
+                            colors = listOf(Color(0xFFB45309), Color(0xFFF59E0B)),
+                            icon = {
+                                Icon(
+                                    Icons.Outlined.Fingerprint,
+                                    contentDescription = null,
+                                    tint = White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(onClick = onNeedsSignature),
+                        )
+                        MetricCard(
+                            title = "Por aprobar",
                             value = pending,
                             caption = "pendientes",
                             colors = listOf(Indigo, Violet),
@@ -461,7 +474,7 @@ private fun VaultHeader(
                                 .clickable(onClick = onPending),
                         )
                         MetricCard(
-                            title = "Completados",
+                            title = "Firmados",
                             value = signed,
                             caption = "verificados",
                             colors = listOf(
@@ -547,10 +560,12 @@ private fun FilterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 18.dp),
+            .wrapContentHeight()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
+            modifier = Modifier.weight(1f),
             color = Color(0xFFE3E4E8),
             shape = RoundedCornerShape(14.dp),
         ) {
@@ -580,12 +595,6 @@ private fun FilterRow(
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
-        Text(
-            "Mis documentos",
-            style = MaterialTheme.typography.bodySmall,
-            color = Slate,
-        )
     }
 }
 
@@ -596,6 +605,8 @@ private fun DocumentCard(
     modifier: Modifier = Modifier,
 ) {
     val pending = !document.signed && (document.status == "pending_approval" || document.needsSignature)
+    val pendingApproval = document.status == "pending_approval" && !document.signed
+    val needsSignature = document.needsSignature
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -629,17 +640,26 @@ private fun DocumentCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        color = if (pending) Color(0xFFFEF4E6) else Color(0xFFF6F5F7),
+                        color = when {
+                            needsSignature -> Color(0xFFFEF4E6)
+                            pendingApproval -> Color(0xFFE9F1FA)
+                            else -> Color(0xFFF6F5F7)
+                        },
                         shape = RoundedCornerShape(5.dp),
                     ) {
                         Text(
                             when {
                                 document.annulled -> "ANULADO"
                                 document.signed -> "FIRMADO"
-                                pending -> "POR FIRMAR"
+                                needsSignature -> "POR FIRMAR"
+                                pendingApproval -> "POR APROBAR"
                                 else -> "ENVIADO"
                             },
-                            color = if (pending) Color(0xFFB45309) else Slate,
+                            color = when {
+                                needsSignature -> Color(0xFFB45309)
+                                pendingApproval -> Indigo
+                                else -> Slate
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                         )
@@ -674,7 +694,7 @@ private fun DocumentCard(
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(
-                        "Firmar",
+                        if (needsSignature) "Firmar" else "Aprobar",
                         color = White,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Bold,
@@ -715,6 +735,7 @@ private fun EmptyDocuments(filter: DocumentFilter) {
             Spacer(Modifier.height(8.dp))
             Text(
                 when (filter) {
+                    DocumentFilter.NEEDS_SIGNATURE -> "No tienes documentos pendientes de firma."
                     DocumentFilter.PENDING -> "No tienes envíos pendientes de aprobación."
                     DocumentFilter.RECEIVED -> "No has recibido documentos todavía."
                     DocumentFilter.SIGNED -> "Todavía no has firmado documentos."
@@ -965,7 +986,7 @@ private fun DockCenter(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     Icons.Outlined.Add,
-                    contentDescription = "Añadir documento",
+                    contentDescription = "Escanear código QR",
                     tint = Indigo,
                     modifier = Modifier.size(26.dp),
                 )
@@ -973,7 +994,7 @@ private fun DockCenter(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "Añadir",
+            "Escanear",
             color = White,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,

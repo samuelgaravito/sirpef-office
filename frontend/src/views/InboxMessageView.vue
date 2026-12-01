@@ -23,6 +23,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { api, downloadFile } from '@/api/client';
 import DocumentViewer from '@/components/documents/DocumentViewer.vue';
+import ExportAccessPanel from '@/components/documents/ExportAccessPanel.vue';
 import InboxStatusChip from '@/components/inbox/InboxStatusChip.vue';
 import AppShell from '@/components/layout/AppShell.vue';
 import BaseDropdown from '@/components/ui/BaseDropdown.vue';
@@ -37,6 +38,7 @@ import {
   type InboxStatusContext,
 } from '@/lib/labels';
 import { normalizeRouteId } from '@/lib/routes';
+import type { ExportAccess } from '@sirpefoffice/shared';
 import { isDocumentMessage, isInboxMessage } from '@sirpefoffice/shared';
 import { useAuthStore } from '@/stores/auth';
 import type { InboxMessageDetail, InboxMessageSummary, ListResponse } from '@/types';
@@ -48,6 +50,7 @@ const auth = useAuthStore();
 const { refresh: refreshInbox } = useInboxBadge();
 
 const message = ref<InboxMessageDetail | null>(null);
+const exportPanel = ref<InstanceType<typeof ExportAccessPanel> | null>(null);
 const loading = ref(true);
 const errorMessage = ref('');
 const cancelling = ref(false);
@@ -61,7 +64,19 @@ let unsubscribeRealtime: (() => void) | undefined;
 const messageId = computed(() => normalizeRouteId(route.params.id));
 
 const locked = computed(() => Boolean(message.value?.document.lockedAt) || message.value?.document.status === 'sent' || message.value?.document.status === 'cancelled');
-const canExport = computed(() => message.value?.canExport ?? false);
+const exportAccess = computed<ExportAccess>(() => {
+  const access = message.value?.exportAccess;
+  if (access) return access;
+  // Compatibilidad con respuestas antiguas mientras se despliega el backend.
+  return {
+    signed: Boolean(message.value?.signature),
+    allowed: message.value?.canExport ?? false,
+    unlockable: false,
+    unlocked: false,
+    unlockedUntil: null,
+    hasSigningDevice: false,
+  };
+});
 const canApprove = computed(() => Boolean(message.value?.canApprove && message.value.status === 'pending_approval'));
 const canCancel = computed(
   () =>
@@ -205,12 +220,18 @@ function openDocument(): void {
 }
 
 async function exportDocument(format: 'pdf' | 'docx' | 'html'): Promise<void> {
-  if (!message.value || !canExport.value) return;
+  if (!message.value) return;
+  const access = exportAccess.value;
+  if (!access.signed || !access.allowed || !access.unlocked) return;
   try {
     await downloadFile(`/documents/${message.value.document.id}/export/${format}`);
     toast.success(`Archivo ${format.toUpperCase()} descargado`);
+    // El desbloqueo se consumió: la tarjeta vuelve a pedir un QR nuevo.
+    await exportPanel.value?.refresh();
   } catch (error) {
     toast.failure(error, 'No se pudo exportar el documento');
+    // Si el desbloqueo caducó o lo consumió otra pestaña, vuelve la tarjeta.
+    await exportPanel.value?.refresh();
   }
 }
 
@@ -378,6 +399,8 @@ onBeforeUnmount(() => {
               :version="message.document.version"
               :updated-at="message.document.updatedAt"
               :design-updated-at="message.document.designUpdatedAt"
+              :signature-serial="message.signature?.serial"
+              :signature-signed-at="message.signature?.signedAt"
               :tokens="message.document.designTokens"
               :title="message.document.title"
               expandable
@@ -682,7 +705,7 @@ onBeforeUnmount(() => {
                 <template v-if="locked">
                   <dt class="text-ink-subtle">Exportación</dt>
                   <dd class="min-w-0 font-medium text-ink">
-                    {{ message.allowSenderExport ? 'Administrador y asistente' : 'Solo administrador' }}
+                    Solo administrador, con desbloqueo por QR
                   </dd>
                 </template>
 
@@ -697,36 +720,42 @@ onBeforeUnmount(() => {
                 </dd>
               </dl>
 
-              <BaseDropdown v-if="canExport" class="mt-2 w-full" align="right" width="w-full">
-                <template #trigger>
-                  <button type="button" class="btn btn-ghost btn-sm w-full text-ink-muted">
-                    <span class="flex w-full items-center justify-between">
-                      <span class="flex items-center gap-2">
-                        <Download class="size-3.5" />
-                        Exportar
-                      </span>
-                      <ChevronDown class="size-3" />
-                    </span>
-                  </button>
+              <ExportAccessPanel
+                ref="exportPanel"
+                :document-id="message.document.id"
+                :access="exportAccess"
+                @access-change="message.exportAccess = $event"
+              >
+                <template #formats>
+                  <BaseDropdown class="w-full" align="right" width="w-full">
+                    <template #trigger>
+                      <button type="button" class="btn btn-ghost btn-sm w-full text-ink-muted">
+                        <span class="flex w-full items-center justify-between">
+                          <span class="flex items-center gap-2">
+                            <Download class="size-3.5" />
+                            Exportar
+                          </span>
+                          <ChevronDown class="size-3" />
+                        </span>
+                      </button>
+                    </template>
+                    <template #content>
+                      <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportDocument('pdf')">
+                        <FileText class="size-4" />
+                        PDF
+                      </button>
+                      <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportDocument('docx')">
+                        <FileText class="size-4" />
+                        Word (.docx)
+                      </button>
+                      <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportDocument('html')">
+                        <FileCode2 class="size-4" />
+                        HTML
+                      </button>
+                    </template>
+                  </BaseDropdown>
                 </template>
-                <template #content>
-                  <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportDocument('pdf')">
-                    <FileText class="size-4" />
-                    PDF
-                  </button>
-                  <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportDocument('docx')">
-                    <FileText class="size-4" />
-                    Word (.docx)
-                  </button>
-                  <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportDocument('html')">
-                    <FileCode2 class="size-4" />
-                    HTML
-                  </button>
-                </template>
-              </BaseDropdown>
-              <p v-else-if="locked" class="mt-3 rounded-lg bg-surface-muted px-3 py-2 text-[12.5px] leading-snug text-ink-subtle">
-                Solo el administrador puede exportar este documento sellado.
-              </p>
+              </ExportAccessPanel>
             </section>
           </aside>
         </section>
@@ -765,6 +794,8 @@ onBeforeUnmount(() => {
               :version="message.document.version"
               :updated-at="message.document.updatedAt"
               :design-updated-at="message.document.designUpdatedAt"
+              :signature-serial="message.signature?.serial"
+              :signature-signed-at="message.signature?.signedAt"
               :tokens="message.document.designTokens"
               :title="message.document.title"
               max-height-class="max-h-[calc(100vh_-_190px)]"

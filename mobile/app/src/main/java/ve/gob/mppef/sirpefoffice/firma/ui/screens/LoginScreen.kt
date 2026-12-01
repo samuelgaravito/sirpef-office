@@ -60,12 +60,14 @@ import ve.gob.mppef.sirpefoffice.firma.ui.theme.Slate
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Warning
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.White
 import ve.gob.mppef.sirpefoffice.firma.ui.components.BrandMark
+import ve.gob.mppef.sirpefoffice.firma.ui.components.focusBringIntoViewOnIme
 
 @Composable
 fun LoginScreen(
     loading: Boolean,
     onLogin: (String, String) -> Unit,
     onLocalLogin: (String, String) -> Unit,
+    onBackToToken: (() -> Unit)? = null,
 ) {
     var cedula by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -80,8 +82,8 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding(),
         ) {
             Box(
@@ -181,7 +183,9 @@ fun LoginScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusBringIntoViewOnIme(),
                         enabled = !loading,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -206,7 +210,9 @@ fun LoginScreen(
                         },
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusBringIntoViewOnIme(),
                         enabled = !loading,
                     )
 
@@ -265,6 +271,32 @@ fun LoginScreen(
                         color = Slate,
                     )
                 }
+            }
+
+            if (onBackToToken != null) {
+                Spacer(Modifier.height(10.dp))
+                TextButton(
+                    onClick = onBackToToken,
+                    enabled = !loading,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Volver al ingreso con Token",
+                        color = Indigo,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    "La contraseña sirve para consultar y volver a vincular el Token. " +
+                        "Firmar, aprobar y anular siempre exigen el Token y tu huella.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Slate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
 
             Spacer(Modifier.height(24.dp))

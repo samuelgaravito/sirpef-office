@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ve.gob.mppef.sirpefoffice.token.BuildConfig
 import ve.gob.mppef.sirpefoffice.token.ui.components.BrandMark
+import ve.gob.mppef.sirpefoffice.token.ui.components.focusBringIntoViewOnIme
 import ve.gob.mppef.sirpefoffice.token.ui.theme.Background
 import ve.gob.mppef.sirpefoffice.token.ui.theme.Indigo
 import ve.gob.mppef.sirpefoffice.token.ui.theme.Ink
@@ -64,6 +65,7 @@ fun LoginScreen(
     loading: Boolean,
     onLogin: (String, String) -> Unit,
     onLocalLogin: (String, String) -> Unit,
+    onPairMode: () -> Unit,
 ) {
     var cedula by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -74,8 +76,8 @@ fun LoginScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding(),
         ) {
             Box(
@@ -164,7 +166,9 @@ fun LoginScreen(
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusBringIntoViewOnIme(),
                         enabled = !loading,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -188,7 +192,9 @@ fun LoginScreen(
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusBringIntoViewOnIme(),
                         enabled = !loading,
                     )
                     Spacer(Modifier.height(18.dp))
@@ -232,6 +238,20 @@ fun LoginScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        onClick = onPairMode,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !loading,
+                    ) {
+                        Text(
+                            "Tengo un código de vinculación",
+                            color = Indigo,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }

@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   documentEmergencyEdits,
+  documentExportUnlocks,
   documentMessageRecipients,
   documentMessages,
   documentSignatures,
@@ -271,6 +272,18 @@ export async function markEmergencyChanged(input: {
         and(
           eq(signatureCertificates.documentId, input.document.id),
           isNull(signatureCertificates.supersededAt),
+        ),
+      );
+
+    // El contenido cambió: cualquier desbloqueo de exportación vigente deja
+    // de servir hasta que el documento se firme de nuevo.
+    await tx
+      .update(documentExportUnlocks)
+      .set({ grantExpiresAt: now })
+      .where(
+        and(
+          eq(documentExportUnlocks.documentId, input.document.id),
+          isNull(documentExportUnlocks.consumedAt),
         ),
       );
 

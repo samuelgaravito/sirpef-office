@@ -29,6 +29,13 @@ App Firma → documento → firma → biometría
 La web no participa en este flujo. El código se exige únicamente al sellar en
 la app de firma.
 
+La sesión de la app Token **no interviene en la generación del código**: el
+secreto vive cifrado en el teléfono y el TOTP se calcula sin conexión. La
+sesión solo sirve para consultar el estado y desvincular, así que no caduca por
+inactividad ni exige reautenticación diaria. Esto evita el bloqueo circular en
+el que la app Token se quedaba sin sesión y la app Firma se quedaba sin el
+código necesario para entrar.
+
 ## Parámetros TOTP
 
 - Algoritmo: HMAC-SHA1.
@@ -114,6 +121,11 @@ desafío sin esa marca.
   secreto.
 - Solo hay un teléfono Token activo por usuario. Vincular otro rota el secreto
   e invalida el anterior.
+- El acceso con contraseña dentro de la app Token solo permite consultar el
+  estado; `reset` y `unpair` siguen exigiendo el `deviceId` del teléfono Token
+  vinculado y una sesión iniciada en las últimas `MOBILE_REAUTH_HOURS` horas
+  (24 por defecto). La sesión de Token no caduca para consultar ni para generar
+  códigos, pero sí para operaciones sensibles.
 - El teléfono Token descifra el secreto con una clave AES del Keystore que exige
   biometría fuerte o credencial del dispositivo. Al pasar a segundo plano se
   borra de memoria.
@@ -172,7 +184,9 @@ npm run token:reset -- --email usuario@dominio
 ```
 
 También puede usar un código de recuperación o vincular un teléfono nuevo desde
-la app Firma.
+la app Firma. Si además no puede entrar a la app Firma porque el Token no está
+disponible, use **«Entrar con contraseña»** en el login: abre una sesión de
+consulta y permite vincular el Token nuevo. Firmar seguirá exigiendo TOTP.
 
 ## Variables
 
@@ -187,6 +201,8 @@ TOTP_RECOVERY_CODE_COUNT=3
 TOTP_REQUIRED_FOR_SIGNING=true
 TOTP_ENCRYPTION_KEYS={"1":"..."}
 TOTP_ACTIVE_KEY_ID=1
+# La sesión de Token no corta por inactividad (0 = desactivado).
+TOKEN_IDLE_MINUTES=0
 ```
 
 `SIGNATURE_CHALLENGE_TTL_SECONDS` se recomienda en `300` para dar tiempo a

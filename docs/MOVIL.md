@@ -68,7 +68,23 @@ Al abrir la app en frío (o después de cerrar sesión):
 La sesión conserva `authAt`; cuando supera `MOBILE_REAUTH_HOURS` (24 por
 defecto) el refresh responde `401 REAUTH_REQUIRED` y la app vuelve a pedir el
 login completo. Para el ejercicio se puede poner `MOBILE_REAUTH_HOURS=0` y
-forzar el login en cada apertura.
+forzar el login en cada apertura. La **app Token queda excluida** de este
+límite: su sesión solo consulta el estado y el código TOTP se genera en el
+propio teléfono.
+
+## Acceso con contraseña (salida de emergencia)
+
+Si el Token no está disponible (teléfono perdido, biometría invalidada o
+códigos de recuperación agotados), el login diario ofrece **«Entrar con
+contraseña»**. Ese acceso usa cédula/correo + contraseña de SVA y abre una
+sesión de consulta:
+
+- permite revisar la bandeja y **volver a vincular el Token** desde
+  **Identidad y dispositivo**;
+- **no** permite firmar, aprobar, anular ni editar de emergencia: esas acciones
+  siguen exigiendo el código TOTP, la biometría y la clave EC del teléfono.
+
+La contraseña nunca sustituye al Token para sellar documentos.
 
 ## Revocación desde la web
 
@@ -83,8 +99,10 @@ Al revocar un teléfono en **Ajustes → Dispositivos de firma**:
    teléfono”** con el mensaje “Este teléfono fue desvinculado. Pide un nuevo
    código en la web.”
 
-La app Token es independiente: si también se pierde, hay que desvincularla
-desde Firma o restablecerla con un código de recuperación.
+La app Token es independiente: si también se pierde, se puede restablecer con
+un código de recuperación, con el acceso con contraseña de Firma o con
+`npm run token:reset -- --email usuario@dominio`. El código TOTP guardado en un
+teléfono Token sigue funcionando aunque su sesión haya caducado.
 
 ## Flujo heredado (SVA, compatibilidad)
 
@@ -141,6 +159,68 @@ SIRPEF-SIGN|challengeId|documentId|messageId|version|contentSha256|signatureSha2
 - `signatureSha256` es el SHA-256 del PNG de la rúbrica.
 - La aserción ECDSA se envía en base64 (DER, `SHA256withECDSA`).
 
+## Pendientes de firma
+
+La app separa dos cosas que antes se confundían:
+
+- **Por aprobar** (`scope=pending`): el envío todavía no se ha aprobado.
+- **Por firmar** (`scope=needs_signature`): ya fue aprobado por el usuario,
+  pero esa versión no tiene firma sellada. Incluye los documentos aprobados
+  antes de que existiera la app.
+- **Firmados** (`scope=signed`): tienen certificado sellado.
+
+La firma se evalúa **por mensaje/versión**, no solo por documento: una firma
+de una versión anterior no oculta que la versión vigente sigue sin firmar.
+
+Al firmar, el mensaje deja de cumplir la condición y desaparece de **Por
+firmar** en la siguiente carga. La app también lo quita de la lista local de
+inmediato, sin esperar al refresco. El documento no se borra: sigue en
+**Todos** y **Firmados** con su certificado.
+
+## Línea de firma en el PDF y en la vista del sistema
+
+Cada hoja reserva **5 mm al pie** para una franja que queda vacía en los
+borradores. Al sellar, el PDF firmado y la vista del sistema rellenan esa
+franja con:
+
+```text
+FIRMADO ELECTRÓNICAMENTE · [firmante] · Serie [serie] · [fecha UTC]
+```
+
+- La franja se reserva tanto en el HTML como en la impresión, para que el
+  borrador y el documento firmado conserven la misma paginación.
+- La línea aparece en:
+  - la vista de la bandeja (`/documents/:id/html?preview=1`);
+  - la impresión del documento;
+  - la exportación HTML y PDF;
+  - el PDF sellado.
+- La línea se dibuja **antes** de calcular el SHA-256 del PDF sellado, así que
+  el certificado y el QR cubren también la marca.
+- La vista de la bandeja se refresca al recibir `inbox.message.signed`; si ya
+  estaba abierta, la línea aparece sin recargar a mano.
+- Solo aparece en firmas nuevas. Los PDF ya firmados no se reescriben porque
+  cambiaría su hash y su certificado.
+- La exportación DOCX no incluye la línea.
+
+## Desbloquear la exportación de la web
+
+Cuando un documento ya está firmado, la web muestra una tarjeta con un QR.
+El botón central **+** de la bandeja abre la cámara de la app:
+
+1. La app lee `sirpef://export-unlock?t=...`.
+2. `POST /api/mobile/export-unlock` canjea el token automáticamente y avisa a
+   la web por `export.unlock.granted`. No se pide huella ni TOTP: la sesión de
+   la app ya se autenticó con ambos al iniciar el día.
+3. La app vuelve al inicio con el aviso «Exportación desbloqueada».
+4. La web muestra PDF/Word/HTML. **Cada escaneo permite una sola descarga**;
+   al terminar, el desbloqueo se consume y hay que escanear otro QR.
+
+El token solo lo puede canjear el teléfono del mismo usuario que generó la
+sesión web. Si el QR es de otra cuenta, está vencido o ya se usó, la app
+muestra el motivo y permite escanear otro. El endpoint del visor PDF
+(`/api/documents/:id/pdf`) sigue siendo solo lectura y no exige este
+desbloqueo.
+
 ## Endpoints
 
 | Método | Ruta | Uso |
@@ -159,6 +239,8 @@ SIRPEF-SIGN|challengeId|documentId|messageId|version|contentSha256|signatureSha2
 | `GET` | `/api/documents/:id/pdf` | PDF actual; `?sealed=1` devuelve la copia firmada. |
 | `GET/POST` | `/api/mobile/devices` | Listar y vincular dispositivos. |
 | `DELETE` | `/api/mobile/devices/:id` | Revocar un dispositivo. |
+| `POST` | `/api/mobile/export-unlock/preview` | Valida el QR y devuelve el documento antes de confirmar. |
+| `POST` | `/api/mobile/export-unlock` | Canjea el QR; deja la sesión web lista para una descarga. |
 | `POST` | `/api/documents/:id/sign-challenge` | Nonce, versión y hash del contenido. |
 | `POST` | `/api/documents/:id/sign-authorization` | Valida el código TOTP y el dispositivo; autoriza el desafío. |
 | `GET` | `/api/mobile/token/status` | Estado de SirpefOffice Token. |
@@ -210,6 +292,8 @@ TOTP_ACTIVE_KEY_ID=1
 TOTP_REQUIRED_FOR_SIGNING=true
 MOBILE_PAIRING_TTL_SECONDS=900
 MOBILE_REAUTH_HOURS=24
+# La app Token no depende de la sesión: 0 = sin corte por inactividad.
+TOKEN_IDLE_MINUTES=0
 ```
 
 `PUBLIC_APP_URL` debe ser la URL pública que aparece en el QR. En producción,
@@ -258,17 +342,57 @@ llama a `POST /api/auth/mobile/local`. Ese endpoint está deshabilitado cuando
 
 ### Emulador y teléfono físico
 
-- El APK de desarrollo (SirpefOffice Firma Dev) apunta por defecto a
-  `http://10.0.2.2:3101/api/` (host visto desde el emulador).
-- Para un teléfono en la misma red, recompila con la IP de la máquina:
+- El APK de desarrollo para emulador apunta por defecto a
+  `http://10.0.2.2:3101/api/` (host visto desde el emulador) y se guarda en
+  `apk/desarrollo/emulador/`.
+- Para un teléfono físico en la misma red Wi-Fi, usa el script:
 
   ```bash
-  ./gradlew :app:assembleDebug \
-    -PsvaBaseUrl=http://192.168.1.50:5005/ \
-    -PsirpefBaseUrl=http://192.168.1.50:3101/api/
+  export JAVA_HOME=/ruta/al/jdk17
+  ./scripts/build-dev-wifi.sh
   ```
 
-- Alternativa por USB: `adb reverse tcp:3101 tcp:3101` y compila con
+  Detecta la IP de la máquina, compila Firma y Token con
+  `-PsirpefBaseUrl=http://IP:3101/api/` y deja las APK en
+  `apk/desarrollo/wifi/`. Si quieres fijar la IP:
+
+  ```bash
+  ./scripts/build-dev-wifi.sh 192.168.1.50
+  ```
+
+- Comprueba desde el navegador del teléfono que la API responde:
+
+  ```text
+  http://IP:3101/api/health
+  ```
+
+- Instalación por **depuración inalámbrica** de Android:
+
+  ```bash
+  adb pair <ip-del-telefono>:<puerto-de-vinculacion>
+  adb connect <ip-del-telefono>:<puerto-de-adb>
+  adb install -r apk/desarrollo/wifi/SirpefOffice-Firma-0.3.0-dev-wifi.apk
+  adb install -r apk/desarrollo/wifi/SirpefOffice-Token-0.3.0-dev-wifi.apk
+  ```
+
+- O sirve la carpeta para descargarlas desde el teléfono. El 8080 y el 8090
+  ya están ocupados en este equipo, así que usa el 8091:
+
+  ```bash
+  python3 -m http.server 8091 --bind 0.0.0.0 --directory apk/desarrollo/wifi
+  ```
+
+  y abre `http://IP:8091/`.
+
+- Si vas a abrir la web desde el teléfono para generar el código de
+  vinculación, agrega el origen a `backend/.env` y reinicia el backend:
+
+  ```dotenv
+  CORS_ORIGIN=http://localhost:5173,http://127.0.0.1:5173,http://IP:5173
+  ```
+
+- Si el Wi-Fi falla (red de invitados, aislamiento de clientes, VPN o
+  firewall), usa USB: `adb reverse tcp:3101 tcp:3101` y compila con
   `-PsirpefBaseUrl=http://127.0.0.1:3101/api/`.
 - En este equipo el emulador **sí arranca**: `/dev/kvm` tiene una ACL que da
   acceso al usuario aunque no pertenezca al grupo `kvm`. El AVD se llama
@@ -339,7 +463,7 @@ reemplazarla:
 | --- | --- | --- |
 | Paquete | `ve.gob.mppef.sirpefoffice.firma` | `ve.gob.mppef.sirpefoffice.firma.dev` |
 | Nombre | SirpefOffice Firma | SirpefOffice Firma Dev |
-| Versión | `0.1.0` | `0.1.0-dev` |
+| Versión | `0.3.0` | `0.3.0-dev` |
 | API | `https://sirpefoffice.mppef.gob.ve/api/` | `http://10.0.2.2:3101/api/` |
 | Firma | keystore de producción | clave debug |
 | Rama | `main` | `develop` |
@@ -371,7 +495,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 El APK queda en `mobile/app/build/outputs/apk/debug/app-debug.apk` y se
 identifica como **SirpefOffice Firma Dev**. No borra la app de producción.
 
-Por defecto apunta al emulador. Para un teléfono en la misma red:
+Para un teléfono físico en la misma red Wi-Fi, usa:
+
+```bash
+export JAVA_HOME=/ruta/al/jdk17
+./scripts/build-dev-wifi.sh
+```
+
+El script detecta la IP, compila las dos apps y las deja en
+`apk/desarrollo/wifi/`. También puedes compilar a mano:
 
 ```bash
 ./gradlew :app:assembleDebug \
@@ -429,12 +561,12 @@ release no empieza por `https://`.
 La versión se lee de `mobile/version.properties`:
 
 ```properties
-VERSION_CODE=2
-VERSION_NAME=0.2.0
+VERSION_CODE=3
+VERSION_NAME=0.3.0
 ```
 
 Súbela en cada entrega. También se puede pasar al compilar con
-`-PversionCode=2 -PversionName=0.2.0`.
+`-PversionCode=3 -PversionName=0.3.0`.
 
 ### Migración única desde un APK debug
 

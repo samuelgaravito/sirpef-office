@@ -65,6 +65,37 @@ Para otro entorno de producción:
   -PsirpefBaseUrl=https://sirpefoffice.ejemplo.gob.ve/api/
 ```
 
+## Teléfono físico por Wi-Fi
+
+El APK de emulador apunta a `10.0.2.2`. Para un teléfono en la misma red:
+
+```bash
+export JAVA_HOME=/ruta/al/jdk17
+./scripts/build-dev-wifi.sh
+```
+
+El script detecta la IP de la máquina, compila Firma y Token con
+`http://IP:3101/api/` y las deja en `apk/desarrollo/wifi/`. Comprueba desde el
+navegador del teléfono que `http://IP:3101/api/health` responde.
+
+Instalación por depuración inalámbrica:
+
+```bash
+adb pair <ip-del-telefono>:<puerto-de-vinculacion>
+adb connect <ip-del-telefono>:<puerto-de-adb>
+adb install -r apk/desarrollo/wifi/SirpefOffice-Firma-0.3.0-dev-wifi.apk
+```
+
+O sirve las APK en el puerto 8091:
+
+```bash
+python3 -m http.server 8091 --bind 0.0.0.0 --directory apk/desarrollo/wifi
+```
+
+y abre `http://IP:8091/` en el teléfono. Si vas a usar la web desde el
+teléfono, agrega `http://IP:5173` a `CORS_ORIGIN` en `backend/.env` y reinicia
+el backend.
+
 ## Estructura
 
 ```text
@@ -72,11 +103,20 @@ app/src/main/java/ve/gob/mppef/sirpefoffice/firma/
   data/        API, modelos, Keystore, sesión cifrada, PDF, utilidades
   ui/          ViewModel, navegación, tema y pantallas Compose
     components/  lienzo de firma, QR, diálogo de firma
-    screens/     login, inicio, documento, certificado, identidad
+    screens/     login, inicio, documento, certificado, identidad, escáner QR
 ```
 
 Documentación completa: [`../docs/MOVIL.md`](../docs/MOVIL.md).
 Token de autorización: [`../docs/TOKEN.md`](../docs/TOKEN.md).
+
+## Desbloqueo de exportación
+
+El botón central **+** abre la cámara para escanear el QR que muestra la web
+al exportar un documento firmado. Al leerlo, la app canjea el código
+automáticamente con `POST /api/mobile/export-unlock` y deja la sesión web
+lista para **una sola descarga**. No pide biometría adicional: el login diario
+con huella y Token ya autenticó el teléfono. Requiere el permiso `CAMERA`; si
+el usuario lo deniega, la pantalla explica cómo activarlo en Ajustes.
 
 ## Probar sin SVA
 

@@ -22,15 +22,21 @@ import {
   documentMessages,
   documents,
   mobileDevices,
+  refreshTokens,
   users,
 } from '../src/db/schema.js';
 import { closePdfBrowser } from '../src/export/pdf.js';
 import { env } from '../src/env.js';
-import { signAccessToken } from '../src/lib/jwt.js';
+import {
+  generateRefreshToken,
+  refreshTokenExpiry,
+  signAccessToken,
+} from '../src/lib/jwt.js';
 import {
   buildSigningPayload,
   canonicalContentHash,
 } from '../src/lib/signature.js';
+import { newSessionId } from '../src/lib/session.js';
 import { sha256Hex } from '../src/lib/stable-json.js';
 import {
   buildTotpDevicePayload,
@@ -118,6 +124,66 @@ async function main(): Promise<void> {
   let deviceRowId: string | null = null;
 
   try {
+    // 0. La sesión de Token no debe caducar al ritmo de la de Firma: si
+    // caducara cada día, el usuario se quedaría sin el código que Firma pide
+    // para iniciar sesión.
+    const staleAt = new Date(
+      Date.now() - (env.MOBILE_REAUTH_HOURS + 1) * 60 * 60 * 1000,
+    );
+    const tokenRefresh = generateRefreshToken();
+    const firmaRefresh = generateRefreshToken();
+    await db.insert(refreshTokens).values([
+      {
+        userId: signer.id,
+        tokenHash: tokenRefresh.hash,
+        expiresAt: refreshTokenExpiry(30),
+        deviceId: 'smoke-token-session',
+        sessionId: newSessionId(),
+        clientKind: 'token',
+        authAt: staleAt,
+        lastActivityAt: new Date(),
+      },
+      {
+        userId: signer.id,
+        tokenHash: firmaRefresh.hash,
+        expiresAt: refreshTokenExpiry(30),
+        deviceId: 'smoke-firma-session',
+        sessionId: newSessionId(),
+        clientKind: 'firma',
+        authAt: staleAt,
+        lastActivityAt: new Date(),
+      },
+    ]);
+
+    const renewSession = (refreshToken: string, deviceId: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/auth/mobile/refresh',
+        headers: {
+          'content-type': 'application/json',
+          'x-device-id': deviceId,
+        },
+        payload: JSON.stringify({ refreshToken }),
+      });
+
+    const tokenSession = await renewSession(
+      tokenRefresh.token,
+      'smoke-token-session',
+    );
+    assert(
+      tokenSession.statusCode === 200,
+      'La sesión de Token no exige reautenticación diaria',
+    );
+
+    const firmaSession = await renewSession(
+      firmaRefresh.token,
+      'smoke-firma-session',
+    );
+    assert(
+      firmaSession.statusCode === 401,
+      'La sesión de Firma sí exige reautenticación diaria',
+    );
+
     const { publicKey, privateKey } = generateKeyPairSync('ec', {
       namedCurve: 'prime256v1',
     });
@@ -420,6 +486,39 @@ async function main(): Promise<void> {
       { deviceId: phoneDeviceId, deviceLabel: 'Teléfono rotado' },
     );
     assert(reset.status === 200 && reset.body.secret !== rep.body.secret, 'El reset rota el secreto');
+
+    // 6.1 Una sesión de Token vieja no puede rotar ni desvincular.
+    const staleSessionId = newSessionId();
+    await db.insert(refreshTokens).values({
+      userId: signer.id,
+      tokenHash: generateRefreshToken().hash,
+      expiresAt: refreshTokenExpiry(30),
+      deviceId: phoneDeviceId,
+      sessionId: staleSessionId,
+      clientKind: 'token',
+      authAt: new Date(
+        Date.now() - (env.MOBILE_REAUTH_HOURS + 1) * 60 * 60 * 1000,
+      ),
+      lastActivityAt: new Date(),
+    });
+    const staleAccess = await signAccessToken({
+      sub: signer.id,
+      email: signer.email,
+      name: signer.name,
+      role: signer.role,
+      sid: staleSessionId,
+    });
+    const staleReset = await call(
+      app,
+      '/api/mobile/token/reset',
+      staleAccess,
+      'POST',
+      { deviceId: phoneDeviceId },
+    );
+    assert(
+      staleReset.status === 401,
+      'Restablecer Token exige un login reciente',
+    );
 
     const unpair = await call(
       app,
