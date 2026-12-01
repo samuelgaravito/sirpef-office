@@ -131,6 +131,7 @@ async function main(): Promise<void> {
       Date.now() - (env.MOBILE_REAUTH_HOURS + 1) * 60 * 60 * 1000,
     );
     const tokenRefresh = generateRefreshToken();
+    const expiredTokenRefresh = generateRefreshToken();
     const firmaRefresh = generateRefreshToken();
     await db.insert(refreshTokens).values([
       {
@@ -138,6 +139,17 @@ async function main(): Promise<void> {
         tokenHash: tokenRefresh.hash,
         expiresAt: refreshTokenExpiry(30),
         deviceId: 'smoke-token-session',
+        sessionId: newSessionId(),
+        clientKind: 'token',
+        authAt: staleAt,
+        lastActivityAt: new Date(),
+      },
+      {
+        userId: signer.id,
+        tokenHash: expiredTokenRefresh.hash,
+        // Aunque la fecha esté vencida, Token solo termina al desvincular.
+        expiresAt: new Date(Date.now() - 1_000),
+        deviceId: 'smoke-token-expired',
         sessionId: newSessionId(),
         clientKind: 'token',
         authAt: staleAt,
@@ -173,6 +185,15 @@ async function main(): Promise<void> {
     assert(
       tokenSession.statusCode === 200,
       'La sesión de Token no exige reautenticación diaria',
+    );
+
+    const expiredTokenSession = await renewSession(
+      expiredTokenRefresh.token,
+      'smoke-token-expired',
+    );
+    assert(
+      expiredTokenSession.statusCode === 200,
+      'La sesión de Token no vence por fecha: solo al desvincular',
     );
 
     const firmaSession = await renewSession(
@@ -486,39 +507,6 @@ async function main(): Promise<void> {
       { deviceId: phoneDeviceId, deviceLabel: 'Teléfono rotado' },
     );
     assert(reset.status === 200 && reset.body.secret !== rep.body.secret, 'El reset rota el secreto');
-
-    // 6.1 Una sesión de Token vieja no puede rotar ni desvincular.
-    const staleSessionId = newSessionId();
-    await db.insert(refreshTokens).values({
-      userId: signer.id,
-      tokenHash: generateRefreshToken().hash,
-      expiresAt: refreshTokenExpiry(30),
-      deviceId: phoneDeviceId,
-      sessionId: staleSessionId,
-      clientKind: 'token',
-      authAt: new Date(
-        Date.now() - (env.MOBILE_REAUTH_HOURS + 1) * 60 * 60 * 1000,
-      ),
-      lastActivityAt: new Date(),
-    });
-    const staleAccess = await signAccessToken({
-      sub: signer.id,
-      email: signer.email,
-      name: signer.name,
-      role: signer.role,
-      sid: staleSessionId,
-    });
-    const staleReset = await call(
-      app,
-      '/api/mobile/token/reset',
-      staleAccess,
-      'POST',
-      { deviceId: phoneDeviceId },
-    );
-    assert(
-      staleReset.status === 401,
-      'Restablecer Token exige un login reciente',
-    );
 
     const unpair = await call(
       app,

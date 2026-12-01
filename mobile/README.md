@@ -65,6 +65,16 @@ Para otro entorno de producción:
   -PsirpefBaseUrl=https://sirpefoffice.ejemplo.gob.ve/api/
 ```
 
+Mientras el servidor no tenga TLS, se puede compilar un release temporal por
+HTTP con `-PallowHttpRelease=true`:
+
+```bash
+./gradlew :app:assembleRelease \
+  -PsvaBaseUrl=http://bfesirpef.mppef.gob.ve/ \
+  -PsirpefBaseUrl=http://sirpefoffice.mppef.gob.ve/api/ \
+  -PallowHttpRelease=true
+```
+
 ## Teléfono físico por Wi-Fi
 
 El APK de emulador apunta a `10.0.2.2`. Para un teléfono en la misma red:
@@ -83,7 +93,7 @@ Instalación por depuración inalámbrica:
 ```bash
 adb pair <ip-del-telefono>:<puerto-de-vinculacion>
 adb connect <ip-del-telefono>:<puerto-de-adb>
-adb install -r apk/desarrollo/wifi/SirpefOffice-Firma-0.3.0-dev-wifi.apk
+adb install -r apk/desarrollo/wifi/SirpefOffice-Firma-0.3.1-dev-wifi.apk
 ```
 
 O sirve las APK en el puerto 8091:

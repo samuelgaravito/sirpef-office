@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
-import { authenticate, requireAdmin, requireRecentTokenAuth } from '../../lib/auth-guard.js';
+import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
 import { badRequest } from '../../lib/errors.js';
 import { totpKeyring } from '../../lib/totp.js';
 import {
@@ -136,7 +136,6 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const auth = await authenticate(request);
-      await requireRecentTokenAuth(auth);
       const body = z
         .object({
           deviceId: z.string().trim().min(8).max(200),
@@ -156,7 +155,6 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
   /** Desvincula el teléfono Token y borra el secreto del servidor. */
   app.post('/mobile/token/unpair', async (request) => {
     const auth = await authenticate(request);
-    await requireRecentTokenAuth(auth);
     const body = z
       .object({ deviceId: z.string().trim().min(8).max(200) })
       .parse(request.body ?? {});

@@ -63,7 +63,7 @@ fun ProfileScreen(
     onReset: () -> Unit,
     onUnpair: () -> Unit,
     onLogout: () -> Unit,
-    onLogin: () -> Unit,
+    onPairing: () -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
@@ -275,20 +275,20 @@ fun ProfileScreen(
                         }
                     } else {
                         Text(
-                            "Sin sesión no se puede consultar el estado ni desvincular el Token, pero el código sigue funcionando.",
+                            "Sin sesión no se puede consultar el estado ni desvincular. Vincula el Token con un código nuevo para gestionarlo; el código actual sigue funcionando.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Slate,
                         )
                         Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = onLogin,
+                            onClick = onPairing,
                             modifier = Modifier.fillMaxWidth().height(50.dp),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Indigo),
                         ) {
-                            Icon(Icons.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Iniciar sesión", fontWeight = FontWeight.Bold)
+                            Text("Vincular este teléfono", fontWeight = FontWeight.Bold)
                         }
                     }
                     Spacer(Modifier.height(8.dp))

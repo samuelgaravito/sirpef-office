@@ -11,7 +11,6 @@ import { accessTokenMaxAgeSeconds, verifyAccessToken, type AccessTokenPayload } 
 import {
   assertSessionUsable,
   findActiveSession,
-  normalizeClientKind,
   sessionEnded,
   touchSession,
 } from './session.js';
@@ -105,32 +104,6 @@ export async function requireAdmin(request: FastifyRequest): Promise<Authenticat
   const user = await authenticate(request);
   if (user.role !== 'admin') throw forbidden('Solo los administradores pueden hacer esto');
   return user;
-}
-
-/**
- * Las operaciones sensibles del Token (restablecer/desvincular) exigen un
- * login reciente. Generar códigos y consultar el estado no: así la app Token
- * nunca depende de la sesión para funcionar, pero una sesión vieja no puede
- * rotar el secreto ni borrar la vinculación.
- */
-export async function requireRecentTokenAuth(
-  user: AuthenticatedUser,
-): Promise<void> {
-  if (!user.sid) return;
-  const session = await findActiveSession(user.sid);
-  if (!session) return;
-  if (normalizeClientKind(session.clientKind) !== 'token') return;
-  const maxAgeMs = env.MOBILE_REAUTH_HOURS * 60 * 60 * 1000;
-  if (
-    env.MOBILE_REAUTH_HOURS === 0 ||
-    Date.now() - session.authAt.getTime() > maxAgeMs
-  ) {
-    throw new AppError(
-      401,
-      'REAUTH_REQUIRED',
-      'Vuelve a iniciar sesión en SirpefOffice Token para restablecer o desvincular',
-    );
-  }
 }
 
 export function setAuthCookies(
