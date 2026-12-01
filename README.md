@@ -38,7 +38,7 @@ y conservar el **historial de versiones** de cada documento.
 | Plantillas | 8 plantillas iniciales (memorándum, nota de entrega, informe, acta, plan de evaluación, currículum, carta/oficio y certificado), clonado, versiones de plantilla y variables tipadas. La lista muestra una **vista previa real** renderizada en servidor con datos de ejemplo. Las plantillas se **comparten por personas** (`editor`/`viewer`): el propietario invita a quien quiera y un **editor puede mejorar la plantilla directamente** (los cambios se aplican a la original y quedan en el historial con su nombre). Las plantillas marcadas como compartidas con todo el mundo se pueden usar y duplicar por cualquiera. |
 | Crear desde plantilla | Al pulsar una tarjeta de **Inicio** o **Usar** en **Plantillas**, el documento se crea directamente con el diseño de la plantilla y se abre el editor. Sin modal intermedio. |
 | Nueva plantilla | Al crear una plantilla se abre una modal para elegir el diseño inicial, con vista previa y opción **Sin diseño**. Después se abre el editor con ese diseño cargado. |
-| Diseños | 3 diseños iniciales + editor visual con **hoja de trabajo ampliable**: tipografía (incluida **Georama** autoalojada), tamaño, **interlineado global con presets y valor personalizado**, colores, formato de página (A4/Letter/Legal/Folio), orientación, márgenes, membrete, logotipo, encabezado y pie con `{page}` / `{total}`. La cabecera y el pie admiten **alto y ancho configurables** (hasta el 100 % del ancho de página) e **imágenes globales** colocadas en milímetros, con arrastre, redimensionado, modos **Ajustar/Estirar** y anclaje a los bordes superior e inferior, directamente sobre la hoja, con zoom, desplazamiento y panel ocultable. |
+| Diseños | 4 diseños iniciales + editor visual con **hoja de trabajo ampliable**: tipografía (incluida **Georama** autoalojada), tamaño, **interlineado global con presets y valor personalizado**, colores, formato de página (A4/Letter/Legal/Folio), orientación, márgenes, membrete, logotipo, encabezado y pie con `{page}` / `{total}`. La cabecera y el pie admiten **alto y ancho configurables** (hasta el 100 % del ancho de página) e **imágenes globales** colocadas en milímetros, con arrastre, redimensionado, modos **Ajustar/Estirar** y anclaje a los bordes superior e inferior, directamente sobre la hoja, con zoom, desplazamiento y panel ocultable. |
 | Diseño en uso | Cada cuenta tiene **un único diseño en uso** (un interruptor en la tarjeta de **Diseños**): es el con el que se dibujan **todas las plantillas**. Al encender otro se apaga el anterior, así que cambiar de aspecto (Navidad → año nuevo) es un clic y **no obliga a rehacer ninguna plantilla**. Los documentos ya creados **conservan el diseño con el que nacieron**. |
 | Editor | TipTap 3 con barra de herramientas tipo cinta: estilos de párrafo, negrita/cursiva/subrayado/tachado, colores, resaltado, alineación, listas, tablas, imágenes, enlaces, regla horizontal, deshacer/rehacer y selector de tipografía con Georama. |
 | Tablas | Inserción visual de 1×1 a 8×8 con cabecera opcional, barra contextual para añadir/eliminar filas y columnas, unir y dividir celdas, alternar cabeceras, fondo de tabla/celda, alineación, padding, bordes, anchos y distribución. La estructura se conserva en editor, HTML, PDF y DOCX, incluidas las celdas combinadas. |
@@ -53,7 +53,7 @@ y conservar el **historial de versiones** de cada documento.
 | IA | OpenAI-compatible, Anthropic, Gemini y Ollama. **Asistente de redacción**: escribes el encargo («un memo para la jefa sobre…») y construye el documento completo sobre la plantilla; después lo corriges conversando. También rellena variables desde el panel de datos. Modo manual sin IA. |
 | Consulta y estadísticas | **Chat de consulta** (`/consulta`): la IA elige el plan y el servidor responde con documentos enlazados o con **el gráfico que mejor explique la cifra** (KPI, barras, líneas, dona o comparación), más insights como el peso del top o el delta frente al periodo anterior. Las barras refinan la consulta sin volver a llamar al modelo. **Historial de conversaciones** en el servidor (buscar, renombrar, borrar, `/consulta/:id`) y **informes guardados**: se almacena el plan, no las cifras, y al abrirlos se recalculan con los permisos actuales. Módulo **Estadísticas** con totales, tendencia, aprobaciones, salud y plantillas más usadas; **cada cifra abre la lista real de documentos** que hay detrás. |
 | Multiusuario | JWT de acceso + refresh token rotativo en cookie httpOnly, roles `admin`/`member`, compartición por documento (`editor`/`viewer`) y por plantilla (`editor`/`viewer`), registro de actividad. |
-| Bandeja y aprobación | Bandeja interna con dos pestañas: **Recibidos** y **Enviados**. En Recibidos, las solicitudes pendientes del jefe aparecen destacadas en un bloque superior con contador y acción **Devolver / rechazar**. **Enviados** reúne los envíos propios y los memos que el jefe aprobó o rechazó, con un selector de estado (todos, pendientes, aprobados, rechazados, anulados). El asistente prepara destinatarios, asunto y mensaje; mientras espera aprobación queda en **solo lectura** (puede cancelar el envío). El jefe revisa y corrige desde la web, pero **la aprobación o el rechazo se realizan desde la app móvil de firma**. Al aprobar o rechazar, el asistente recibe un aviso **en tiempo real** en la bandeja: una **campana flotante** con el asunto (que agrupa los avisos seguidos y se va sola a los pocos segundos) y, si el usuario lo autoriza, un **aviso del sistema** cuando no está mirando la aplicación. Además suben el badge y la marca **Nuevo**. Al rechazar se elige si el asistente puede corregir y reenviar o si el memo queda cerrado; al aprobar se elige si el asistente puede exportar el memo o si solo lo hará el administrador. El memo enviado queda **sellado como solo lectura** (sin edición, borrado, restauración ni cambios de acceso); su exportación queda reservada al administrador que aprobó, a los administradores destinatarios y, si se autorizó, al asistente remitente. El **administrador que aprobó** puede **anular** el memo desde la app con el código de Token (con motivo opcional): conserva su número, sigue bloqueado y sus vistas y exportaciones llevan la marca de agua «ANULADO»; deja de aparecer en la bandeja de los destinatarios. El **rechazo definitivo** (sin permitir corrección) también deja el memo cerrado con la marca de agua «RECHAZADO». |
+| Bandeja y aprobación | Bandeja interna con dos pestañas: **Recibidos** y **Enviados**. En Recibidos, las solicitudes pendientes del jefe aparecen destacadas en un bloque superior con contador y acción **Devolver / rechazar**. **Enviados** reúne los envíos propios y los memos que el jefe aprobó o rechazó, con un selector de estado (todos, pendientes, aprobados, rechazados, anulados). El asistente prepara destinatarios, asunto y mensaje; mientras espera aprobación queda en **solo lectura** (puede cancelar el envío). El jefe revisa y corrige desde la web, pero **la aprobación o el rechazo se realizan desde la app móvil de firma**. Al aprobar o rechazar, el asistente recibe un aviso **en tiempo real** en la bandeja: una **campana flotante** con el asunto (que agrupa los avisos seguidos y se va sola a los pocos segundos) y, si el usuario lo autoriza, un **aviso del sistema** cuando no está mirando la aplicación. Además suben el badge y la marca **Nuevo**. Al rechazar se elige si el asistente puede corregir y reenviar o si el memo queda cerrado; al aprobar, la exportación queda reservada a un administrador y exige desbloqueo por QR. El memo enviado queda **sellado como solo lectura** (sin edición, borrado, restauración ni cambios de acceso); su exportación queda reservada al administrador que aprobó o a los administradores destinatarios, previo desbloqueo con la app Firma. El **administrador que aprobó** puede **anular** el memo desde la app con el código de Token (con motivo opcional): conserva su número, sigue bloqueado y sus vistas y exportaciones llevan la marca de agua «ANULADO»; deja de aparecer en la bandeja de los destinatarios. El **rechazo definitivo** (sin permitir corrección) también deja el memo cerrado con la marca de agua «RECHAZADO». |
 | Tiempo real y avisos | El listado de documentos y el editor abierto se actualizan al guardar, compartir, aprobar o borrar otro usuario, sin pisar cambios locales. La **campana** y el **centro de notificaciones** muestran el historial; con la pestaña oculta sale un aviso del sistema. Con la web cerrada, **Web Push** (PWA) avisa igualmente. En Android, el jefe o destinatario ve los documentos enviados sin refrescar; si firma desde la app, la vista web del mensaje cambia sola. La app Android puede recibir **FCM** con la app cerrada cuando se configura Firebase. |
 | Numeración | Correlativos por plantilla (`MEM-0001-2026`, `CRT-0001-2026`…): prefijo opcional de 1 a 20 caracteres, número inicial, relleno y reinicio anual. Cada plantilla lleva su propia enumeración —la serie es la dueña del prefijo y del contador—, así que sus números nunca se intercalan con los de otra aunque repitan prefijo. Con el prefijo en blanco la serie numera sin etiqueta (`0001-2026`). Incluye campos automáticos (fecha, firmante, cargo). |
 
@@ -191,19 +191,22 @@ producción añade `--profile tls` y define `SIRPEF_DOMAIN`.
 | `PORT` | `3101` | Puerto de la API. |
 | `DATABASE_URL` | `postgres://sirpefoffice:sirpefoffice@localhost:5433/sirpefoffice` | Conexión a PostgreSQL. |
 | `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | — | Secretos de firma (obligatorios en producción). |
-| `ACCESS_TOKEN_TTL` | `15m` | Vida del token de acceso. |
-| `REFRESH_TOKEN_TTL_DAYS` | `30` | Vida del refresh token local. |
+| `ACCESS_TOKEN_TTL` | `8h` | Vida del token de acceso. |
+| `REFRESH_TOKEN_TTL_DAYS` | `90` | Vida del refresh token local. |
 | `SESSION_IDLE_MINUTES` | `30` | Minutos sin actividad antes de cerrar la sesión. `0` desactiva el corte. |
 | `SESSION_MAX_HOURS` | `0` | Tope absoluto de la sesión en horas; `0` = sin tope mientras haya actividad. |
 | `SINGLE_SESSION_SCOPE` | `client` | `off`, `web`, `client` (una por web/Firma/Token) o `global`. |
 | `WEB_IDLE_MINUTES` / `MOBILE_IDLE_MINUTES` | hereda | Overrides opcionales de inactividad para web y app Firma. |
-| `TOKEN_IDLE_MINUTES` | `480` | Inactividad de la app Token; su sesión es independiente. |
+| `TOKEN_IDLE_MINUTES` | `0` | Inactividad de la app Token; `0` = sin corte. El código TOTP no depende de la sesión. |
 | `AUTH_MODE` | `local` | `local`, `hybrid` (SVA + admin de emergencia) o `sva` (solo SVA). |
 | `SVA_SERVER_URL` | — | URL del portal/API de SVA. Obligatoria si `AUTH_MODE` no es `local`. |
 | `SVA_API_KEY` | — | `key_backend` del sistema SirpefOffice creado en SVA. |
 | `SVA_SYNC_INTERVAL_MS` | `600000` | Frecuencia del sync de usuarios (10 min). |
 | `CHROME_PATH` | `/usr/bin/google-chrome` | Navegador usado para generar PDF. Si la ruta no existe, se prueba con `chromium` y `google-chrome` del sistema. Ajustes → Sistema comprueba el estado real. |
 | `EXPORT_DIR` | `./data/exports` | Directorio temporal de exportaciones. |
+| `EXPORT_UNLOCK_ENABLED` | `true` | Exige el QR de desbloqueo desde la app Firma para exportar memos sellados. Ponlo en `false` si el backend se publica antes que la SPA nueva. |
+| `EXPORT_UNLOCK_REQUEST_TTL_SECONDS` | `120` | Vigencia del QR sin escanear. |
+| `EXPORT_UNLOCK_GRANT_TTL_SECONDS` | `120` | Ventana para elegir formato y descargar tras escanear el QR. |
 | `AI_PROVIDER` | `none` | `openai` \| `anthropic` \| `gemini` \| `ollama` \| `none`. Se puede sobrescribir desde **Ajustes → Asistente de IA**. |
 | `AI_TIMEOUT_MS` | `120000` | Espera máxima de las APIs alojadas (OpenAI, Anthropic, Gemini). |
 | `AI_LOCAL_TIMEOUT_MS` | `600000` | Espera máxima de los modelos locales (Ollama). Sin GPU un 7B tarda minutos en un documento. |
@@ -678,25 +681,33 @@ Regresión sin GPU ni Ollama: `npm run smoke:ai-node` (necesita PostgreSQL).
 Cada exportación queda registrada en la actividad del documento (usuario, formato y
 versión exportada).
 
-En un documento **sellado como solo lectura** la exportación se restringe: puede
-exportarlo el administrador que aprobó (o rechazó) el envío, los administradores que
-figuran como destinatarios y, únicamente si el jefe lo autorizó al aprobar, el asistente
-remitente. El formato se elige en el menú **Exportar**: PDF, Word (`.docx`) o HTML.
+**Ningún documento sin firmar se exporta**: ni siquiera un borrador del administrador.
+La exportación exige que el documento tenga una **firma sellada vigente**. Además, en un
+documento sellado solo puede exportar un **administrador** que aprobó el envío o que
+figura como destinatario; el asistente ya no puede exportar aunque se hubiera marcado la
+opción al aprobar.
 
-### Quién puede exportar
+### Desbloqueo por QR
 
-| Usuario | Documento abierto (borrador) | Memo sellado |
-| --- | --- | --- |
-| Administrador | sí | sí, si aprobó el envío o es destinatario |
-| Asistente (`member`) | **no** | solo si el jefe autorizó la exportación al aprobar |
+Cuando el documento está firmado, la web muestra una tarjeta **«Exportación protegida»**
+con un QR. El administrador abre la **app Firma**, toca **+**, escanea el código y la
+sesión web queda desbloqueada. Cada escaneo permite **una única descarga**: al elegir
+PDF, Word (`.docx`) o HTML, el desbloqueo se consume y, para otra copia, hay que
+escanear un código nuevo. El QR caduca a los dos minutos y solo lo puede canjear el
+teléfono del mismo usuario que generó la sesión web.
 
-Un borrador **nunca** está autorizado: para obtener una copia, el jefe tiene que aprobar
-el envío y marcar «el asistente también podrá exportarlo». El botón **Exportar** sigue
-visible para todos, pero al pulsarlo sin autorización explica qué falta; el HTML
-completo del documento (el que se descarga o se imprime) sigue la misma regla. La
-**vista previa dentro de la app** (miniaturas de las tarjetas, vista previa del editor e
-historial de versiones) queda disponible para cualquiera con acceso: no es una
-exportación.
+El servidor comprueba las tres condiciones en cada descarga: firma sellada, permiso y
+desbloqueo vivo de esa sesión. La **vista previa dentro de la app** (miniaturas de las
+tarjetas, vista previa del editor e historial de versiones) queda disponible para
+cualquiera con acceso: no es una exportación.
+
+Si el backend y la SPA se despliegan por separado, pon `EXPORT_UNLOCK_ENABLED=false`
+hasta publicar la SPA nueva; así la exportación sigue funcionando con firma y permiso y
+se evita que la interfaz antigua reciba un 403 sin saber cómo desbloquear.
+
+El bloqueo protege las rutas de descarga y la interfaz, pero no es DRM: quien pueda ver
+la vista previa puede hacer una captura o guardar el HTML. Si se necesita un control
+más estricto, hay que limitar también la vista previa.
 
 ### Quién puede cambiar el estado
 
@@ -732,6 +743,7 @@ cd backend
 | `npm run smoke:errors` | Comprueba que cada tipo de fallo (validación, ruta inexistente, sin sesión, content-type inválido) devuelva el estado y el mensaje correctos, en español y nombrando los campos que fallan. |
 | `npm run smoke:mobile-auth` | Con un SVA simulado, canjea la sesión nativa y abre `/api/mobile/bootstrap`. No necesita el SVA real. |
 | `npm run smoke:mobile-sign` | Firma móvil completa contra PostgreSQL y Chrome: clave EC, vinculación de Token, challenge, autorización TOTP, aprobación + firma, PDF sellado, certificado y QR público. |
+| `npm run smoke:export-unlock` | Exportación protegida contra PostgreSQL y Chrome: sin firma no se exporta, sin QR responde 403, el teléfono canjea el código, la primera descarga se entrega y el desbloqueo se consume. |
 | `npm run smoke:token` | TOTP y autorización de firma contra PostgreSQL: vectores RFC 6238, vinculación, recuperación, replay y reset. |
 | `npm run smoke:emergency-edit` | Edición de emergencia: solo el aprobador, TOTP obligatorio, certificado anterior supersedido y revisión pendiente. |
 | `npm run smoke:errors:db` | Comprueba los fallos que solo existen con PostgreSQL real: correo duplicado, clave foránea rota, uuid inválido y error inesperado (que no debe filtrar detalles internos). |
@@ -756,10 +768,11 @@ cd backend
 | `npm run smoke:pdf-bands` | Regresión de imágenes globales de cabecera/pie: el PDF tiene las mismas páginas que el layout, las imágenes conservan su posición en mm y ninguna hoja desborda (no requiere API ni base de datos). |
 | `npm run smoke:draft` | Regresión del borrador local del documento nuevo: al abrir una plantilla y volver a entrar el cuerpo no aparece en blanco, el borrador conserva lo escrito y los borradores heredados se reparan (necesita la API y la web de desarrollo levantadas). |
 | `npm run smoke:variables` | Regresión de espacios y saltos de línea en variables: las observaciones con varias líneas, sangrías o columnas alineadas llegan igual a la vista previa, al PDF y al DOCX. |
+| `npm run smoke:table-width` | Regresión del ancho de tablas (sin API ni base de datos): las columnas se reparten en porcentajes, una tabla más ancha que la hoja se acota al cuerpo y una tabla estrecha conserva su ancho. |
 | `npm run smoke:dates` | Con la API levantada, comprueba el filtro por fechas de Documentos: rango de hoy, rango vacío de mañana, fecha de creación y error claro si la fecha inicial es posterior a la final. |
 | `npm run smoke:ai-draft` | Regresión del asistente de redacción sin proveedor ni base de datos: sobre JSON con vallas, saneado TipTap, coacción de variables, cuerpo redactable y descarte del correlativo. |
 | `npm run smoke:ai-template` | Regresión de la elección de plantilla desde un encargo: validación del id propuesto por el modelo, caída a la heurística con JSON roto o id inventado, sin proveedor y con una sola plantilla. |
-| `node scripts/pagination-smoke.mjs` | Prueba de paginación visual: hojas del tamaño del diseño, separación entre hojas, contenido sin invadir huecos, toggle a hoja continua, salto manual y limpieza del documento temporal. |
+| `node scripts/pagination-smoke.mjs` | Prueba de paginación visual: hojas del tamaño del diseño, separación entre hojas, contenido sin invadir huecos, toggle a hoja continua, salto manual, arrastre de columnas **en vivo** (con el ratón pulsado) sin que la tabla se salga de la hoja y limpieza del documento temporal. |
 | `node scripts/pagination-parity-smoke.mjs` | Paridad entre editor, HTML, impresión, PDF y DOCX: mismo número de hojas, numeración por página, saltos explícitos y, si está disponible, conversión del DOCX con LibreOffice. |
 | `node scripts/numbering-ui-smoke.mjs` | Verificación visual del panel de numeración de una plantilla: prefijo de hasta 20 caracteres, prefijo opcional (en blanco la serie numera sin etiqueta), sin «código automático», aviso en el acto cuando otra plantilla usa el mismo prefijo (explicando que cada una lleva su propia enumeración) y guardado permitido (capturas en `/tmp/sirpefoffice-shots-numbering`). |
 

@@ -82,9 +82,9 @@ backend/src/
   app.ts                 # Fastify, CORS, cookies, errores, registro de módulos
   env.ts                 # Lectura y validación de variables de entorno
   db/
-    schema.ts            # 14 tablas Drizzle
+    schema.ts            # 32 tablas Drizzle
     index.ts             # Pool pg + drizzle
-    template-seeds.ts    # 3 diseños + 8 plantillas
+    template-seeds.ts    # 4 diseños + 8 plantillas
     seed.ts              # Admin, diseños y plantillas
   modules/
     auth/                # register, login, refresh, logout, me, users
@@ -141,7 +141,7 @@ frontend/src/
 
 ## 4. Modelo de datos
 
-14 tablas en PostgreSQL (`backend/src/db/schema.ts`):
+32 tablas en PostgreSQL (`backend/src/db/schema.ts`):
 
 ```text
 users ─┬─< refresh_tokens
@@ -169,8 +169,9 @@ document_counters (series_id, year) → secuencia emitida al oficializar
 | `documents` | `content` JSONB, `data` JSONB, `doc_number`, `numbering_series_id`, `numbering_prefix/year/value`, `version`, `status`, `design_id`, `template_id`, `header`, `footer`, `locked_at`, `locked_by` | `version` se incrementa en cada guardado real (un guardado idéntico no escribe). `doc_number` queda `NULL` mientras el documento es borrador y se asigna al oficializarlo. `numbering_*` guarda la identidad de la serie emisora. `header`/`footer` son sobrescrituras o `null` (heredar). `locked_at` sella el memo aprobado y enviado. |
 | `document_versions` | `version`, `content`, `data`, `header`, `footer`, `kind`, `created_by`, `note` | `kind` ∈ `auto/manual/ai/export/restore`; la instantánea permite restaurar las bandas. |
 | `document_shares` | `document_id`, `user_id`, `permission` | Único por par documento/usuario. |
-| `document_messages` | `document_id`, `sender_id`, `subject`, `body`, `status`, `document_version`, `approved_by_id`, `sent_at`, `sender_read_at`, `allow_sender_edit`, `allow_sender_export` | Envío o solicitud de aprobación de la bandeja. `status` ∈ `pending_approval/sent/rejected/cancelled`. `sender_read_at` marca cuándo el remitente vio el resultado; `allow_sender_edit` indica si puede corregir tras un rechazo; `allow_sender_export` si puede exportar tras la aprobación. Índice único parcial: un solo pendiente por documento. |
+| `document_messages` | `document_id`, `sender_id`, `subject`, `body`, `status`, `document_version`, `approved_by_id`, `sent_at`, `sender_read_at`, `allow_sender_edit`, `allow_sender_export` | Envío o solicitud de aprobación de la bandeja. `status` ∈ `pending_approval/sent/rejected/cancelled`. `sender_read_at` marca cuándo el remitente vio el resultado; `allow_sender_edit` indica si puede corregir tras un rechazo; `allow_sender_export` se conserva como histórico: la exportación de memos sellados exige administrador y desbloqueo por QR. Índice único parcial: un solo pendiente por documento. |
 | `document_message_recipients` | `message_id`, `user_id`, `read_at`, `archived_at` | Destinatarios y estado de lectura. `archived_at` se conserva por compatibilidad y ya no se usa en la bandeja. |
+| `document_export_unlocks` | `token_hash` único, `document_id`, `user_id`, `session_id`, `expires_at`, `unlocked_at`, `grant_expires_at`, `consumed_at`, `device_id` | QR de desbloqueo de exportación. El token original no se guarda; se liga a la sesión web que lo pidió y a una sola descarga. `expires_at` limita el QR sin escanear; `grant_expires_at`, la ventana para elegir formato; `consumed_at` marca la descarga ya usada. |
 | `comments` | `document_id`, `author_id`, `body`, `anchor`, `resolved_at` | Reservada para la UI de comentarios. |
 | `activities` | `actor_id`, `entity_type`, `entity_id`, `action`, `metadata` | Auditoría funcional. |
 | `numbering_series` | `id` PK, `template_id` (FK, único), `template_name`, `prefix`, `start_value`, `padding`, `include_year` | **Única fuente de verdad de la enumeración.** Declara a su plantilla con `template_id` (índice único `numbering_series_template_id_unique_idx` → una enumeración por plantilla) y guarda su nombre en `template_name` como etiqueta legible, que se actualiza al renombrar la plantilla. Su contador y su suelo son exclusivos. El prefijo es la etiqueta visible del número, **puede repetirse** entre series y puede estar vacío (serie sin prefijo). Las plantillas sin numeración no ocupan serie. |
@@ -205,8 +206,9 @@ document_counters (series_id, year) → secuencia emitida al oficializar
    El envío directo del administrador tampoco se autoaprueba: siempre crea un
    `pending_approval`.
 4. La aprobación es atómica: el mensaje pasa a `sent`, el memo a `sent`, se
-   rellena `locked_at`/`locked_by`, `allow_sender_export` y los destinatarios
-   reciben acceso `viewer`. **En la misma transacción se asigna el correlativo**:
+   rellena `locked_at`/`locked_by`, se sella la firma y los destinatarios
+   reciben acceso `viewer`. La exportación posterior exige además el
+   desbloqueo por QR de la sesión web. **En la misma transacción se asigna el correlativo**:
    se bloquea la fila del documento (`SELECT … FOR UPDATE`), se resuelve su serie
    y se hace el `INSERT … ON CONFLICT DO UPDATE` sobre `document_counters`. El memo
    aparece en **Enviados** para el remitente y el aprobador (filtro «Aprobados»),
@@ -225,8 +227,8 @@ document_counters (series_id, year) → secuencia emitida al oficializar
    - **con edición** (por defecto): el memo vuelve a `draft` y puede corregirse y
      reenviarse. Como nunca se emitió, **no consume número**;
    - **sin edición**: el memo queda `rejected` con `locked_at`, cerrado y sin
-     posibilidad de edición ni exportación por parte del asistente. Todas sus
-     vistas y exportaciones llevan la marca de agua **«RECHAZADO»**.
+     posibilidad de edición. Al no tener firma sellada, tampoco se exporta. Sus
+     vistas llevan la marca de agua **«RECHAZADO»**.
    Aparece en **Enviados** con el filtro «Rechazados» y el remitente recibe el
    aviso (badge, fila **Nuevo** y toast de rechazo).
 7. **Anulación.** Solo el administrador que aprobó un memo puede dejarlo sin
@@ -465,28 +467,40 @@ SVA: admin crea usuario + asigna sistema SirpefOffice + rol
 
 | Nivel | Quién | Puede |
 | --- | --- | --- |
-| `owner` | `documents.owner_id` | Editar, compartir, borrar, restaurar, exportar. |
-| `editor` | fila en `document_shares` | Editar contenido y datos, exportar. |
-| `viewer` | fila en `document_shares` | Leer, ver historial y exportar (los memos sellados solo los exporta el admin autorizado o el remitente si se habilitó). |
+| `owner` | `documents.owner_id` | Editar, compartir, borrar, restaurar. |
+| `editor` | fila en `document_shares` | Editar contenido y datos. |
+| `viewer` | fila en `document_shares` | Leer y ver el historial. |
 | `admin` | `users.role` | Gestionar usuarios y configuración de IA; no accede a documentos ajenos por rol. |
 
 `assertDocument(userId, id, minimum)` resuelve el permiso y lanza `404`/`403`. Los listados
-filtran por `scope=all|mine|shared`. `canExportDocument(userId, role, doc)` es la autoridad
-para las descargas:
+filtran por `scope=all|mine|shared`. La exportación exige tres comprobaciones en el
+servidor (`assertExportAccess`):
 
-| Rol | Documento abierto (borrador) | Memo sellado |
-| --- | --- | --- |
-| `admin` | sí | sí, si es el aprobador o un destinatario |
-| `member` | no | solo con `document_messages.allow_sender_export` |
+1. El documento tiene una **firma sellada vigente** (`document_signatures.status =
+   'sealed'`). Sin firma no exporta nadie, ni el administrador ni un borrador.
+2. El usuario tiene permiso (`canExportDocument`). En un memo sellado solo puede
+   exportar un **administrador aprobador o destinatario**. El asistente ya no exporta:
+   la antigua opción `allow_sender_export` queda como histórico.
+3. La **sesión web actual** tiene un desbloqueo vivo, obtenido al escanear un QR con el
+   teléfono de firma. El desbloqueo está ligado a `document_export_unlocks.session_id` y
+   se consume con una única descarga.
 
-Es decir: **un asistente nunca exporta un borrador**; para obtener una copia el jefe tiene
-que aprobar el envío marcando «el asistente también podrá exportarlo». La misma regla
-protege el HTML completo del documento (`GET /api/documents/:id/html` sin `preview=1`),
-que antes se entregaba a cualquier lector y permitía llevarse el memo sellado.
+La misma regla protege el HTML completo (`GET /api/documents/:id/html` sin `preview=1`),
+las versiones del historial y la vista de impresión. El visor PDF de la app móvil es
+solo lectura y no pasa por el guard de exportación.
 
 La **vista previa dentro de la app** no es una exportación y queda disponible para
 cualquier lector: `?embed=1` (miniaturas de las tarjetas) y `?preview=1` (vista previa
 del editor, del visor y del historial de versiones).
+
+#### Desbloqueo de exportación
+
+La web crea una fila en `document_export_unlocks` con un token de un solo uso (solo se
+guarda su SHA-256) y lo dibuja como QR `sirpef://export-unlock?t=...`. La app Firma lo
+escanea, valida que pertenece al mismo usuario y lo canjea con su sesión nativa. El
+servidor marca `unlocked_at` y `grant_expires_at`, publica `export.unlock.granted` y la
+web muestra los formatos. La descarga consume `consumed_at`; para otra copia hay que
+escanear un QR nuevo. El QR caduca a los dos minutos.
 
 ### Estado del documento
 
@@ -722,6 +736,34 @@ romper documentos existentes y se comparten entre editor y exportadores:
 (`--sd-table-border`, `--sd-table-padding`, `--sd-table-bg`); el fondo y la alineación de
 cada celda se escriben inline. `render.ts` aplica ese mismo HTML al PDF/HTML, por lo que
 bordes, padding, fondos y celdas combinadas se ven igual que en el editor.
+
+El ancho de las tablas también se comparte. TipTap guarda `colwidth` en píxeles y, con
+`table-layout: fixed`, el navegador ensanchaba la tabla hasta la suma de las columnas
+aunque se hubiera pedido el 100 %. `planTableLayout()` decide el reparto en un único sitio:
+
+- columnas con ancho completo → porcentajes y `width: min(100%, Npx)`, de modo que una
+  tabla estrecha sigue estrecha y una ancha se ajusta al cuerpo;
+- sin anchos guardados → reparto igual en porcentajes;
+- anchos parciales (habitual tras arrastrar un solo borde) → `table-layout: auto` con
+  `max-width: 100 %`;
+- «Automático» → ancho natural, siempre acotado.
+
+`FitTableView` aplica ese mismo reparto al DOM del editor (incluido al arrastrar bordes),
+así que la hoja paginada, la vista previa, el HTML y el PDF muestran el mismo ancho. DOCX
+normaliza los anchos por su cuenta al ancho real del contenido.
+
+El arrastre en vivo lo controla `TableResizeGuard` (`shared/src/table-resize.ts`), registrado
+**antes** del `columnResizing` nativo:
+
+- borde interior: el par «columna arrastrada + vecina» conserva su ancho total, de modo que
+  una cede y la otra gana y la tabla no crece;
+- borde derecho de la última columna: la tabla puede crecer o encoger, pero nunca más allá
+  del ancho útil del cuerpo;
+- el gesto no crea transacciones (no dispara autoguardado) y pinta las `<col>` en cada
+  `mousemove`, corrigiendo el ancho renderizado por los bordes colapsados;
+- al soltar, una sola transacción guarda `colwidth` en todas las celdas con `TableMap`
+  (respetando `colspan`/`rowspan`), así que undo y exportaciones parten del mismo estado que
+  se ve en pantalla.
 
 La barra contextual (`TableToolbar.vue`) es una segunda fila de la toolbar que aparece
 cuando la selección está dentro de una tabla. Usa los comandos de TipTap
@@ -1189,8 +1231,11 @@ Base: `/api`. Autenticación: `Authorization: Bearer <accessToken>` salvo en log
 | `GET` | `/documents/:id/activity` | Actividad. |
 | `GET` | `/documents/:id/html?embed=1` | Documento renderizado con datos; `embed=1` lo prepara para miniaturas (cualquier lector). |
 | `GET` | `/documents/:id/html?preview=1` | Vista previa dentro de la app (cualquier lector). |
-| `GET` | `/documents/:id/html` | Documento completo: exige permiso de exportación. |
-| `GET` | `/documents/:id/export/:format` | `pdf`, `docx`, `html`. Exige permiso de exportación: el administrador según las reglas del envío; el asistente solo con `allow_sender_export`. |
+| `GET` | `/documents/:id/html` | Documento completo: exige firma sellada, permiso y desbloqueo por QR. |
+| `GET` | `/documents/:id/export-access` | Estado de exportación de la sesión: firmado, permitido, desbloqueable, desbloqueado y teléfono activo. |
+| `POST` | `/documents/:id/export-unlock` | Crea el QR de un solo uso y devuelve su imagen y caducidad. |
+| `DELETE` | `/documents/:id/export-unlock/:requestId` | Cancela un QR pendiente. |
+| `GET` | `/documents/:id/export/:format` | `pdf`, `docx`, `html`. Exige firma sellada, permiso y desbloqueo por QR de la sesión web. |
 | `GET` | `/inbox?scope=received\|sent\|approved\|rejected&filter=all\|pending\|sent&status=all\|pending_approval\|sent\|rejected\|cancelled` | Bandeja paginada. `sent` incluye los envíos propios, los memos aprobados/rechazados por el usuario y los que él mismo anuló. `filter` solo aplica a `received`; `status` solo a `sent`. `pending` requiere administrador. |
 | `GET` | `/inbox/unread-count` | Contadores de no leídos, pendientes de aprobación y resultados propios sin ver, con desglose `sections` (Recibidos, Enviados, Aprobados, Rechazados) y el último resultado. |
 | `GET` | `/inbox/:id` | Detalle del mensaje, destinatarios y memo adjunto. |
@@ -1410,7 +1455,7 @@ Prioridad media:
   `npm run db:migrate`; el SQL vive en `backend/drizzle/`. La migración de datos de
   cabecera/pie al ancho de página se ejecuta con `npm run db:migrate:fullwidth`
   (idempotente, guarda una copia en `backend/data/backups/`).
-- **Seed**: desde `backend/`, `npm run db:seed` crea admin si no existe, 3 diseños y
+- **Seed**: desde `backend/`, `npm run db:seed` crea admin si no existe, 4 diseños y
   8 plantillas. `npm run admin:reset` alinea las credenciales del administrador con el
   seed después de migrar una base antigua.
 - **Backups**: `pg_dump` del contenedor `sirpefoffice-postgres`; los archivos exportados son
