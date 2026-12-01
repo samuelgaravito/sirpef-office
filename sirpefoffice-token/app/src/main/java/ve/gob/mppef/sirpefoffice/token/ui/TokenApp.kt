@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import ve.gob.mppef.sirpefoffice.token.ui.screens.LinkScreen
-import ve.gob.mppef.sirpefoffice.token.ui.screens.LoginScreen
 import ve.gob.mppef.sirpefoffice.token.ui.screens.TokenPairLoginScreen
 import ve.gob.mppef.sirpefoffice.token.ui.screens.ProfileScreen
 import ve.gob.mppef.sirpefoffice.token.ui.screens.TokenScreen
@@ -64,22 +63,12 @@ fun TokenApp(viewModel: MainViewModel, activity: FragmentActivity) {
             }
         } else {
             when (state.screen) {
-                Screen.LOGIN -> if (state.loginRoute == LoginRoute.PAIR) {
-                    TokenPairLoginScreen(
-                        state = state,
-                        onPair = { code -> viewModel.pairWithoutSession(code, activity) },
-                        onConfirmReplace = { viewModel.confirmReplace(activity) },
-                        onCancelReplace = viewModel::cancelReplace,
-                        onLoginMode = viewModel::showLogin,
-                    )
-                } else {
-                    LoginScreen(
-                        loading = state.loading,
-                        onLogin = viewModel::login,
-                        onLocalLogin = viewModel::loginLocal,
-                        onPairMode = viewModel::showPairing,
-                    )
-                }
+                Screen.LOGIN -> TokenPairLoginScreen(
+                    state = state,
+                    onPair = { code -> viewModel.pairWithoutSession(code, activity) },
+                    onConfirmReplace = { viewModel.confirmReplace(activity) },
+                    onCancelReplace = viewModel::cancelReplace,
+                )
 
                 Screen.LINK -> LinkScreen(
                     state = state,
@@ -87,7 +76,6 @@ fun TokenApp(viewModel: MainViewModel, activity: FragmentActivity) {
                     onConfirmReplace = { viewModel.confirmReplace(activity) },
                     onCancelReplace = viewModel::cancelReplace,
                     onLogout = viewModel::logout,
-                    onLoginMode = viewModel::showLogin,
                 )
 
                 Screen.TOKEN -> TokenScreen(
@@ -95,7 +83,6 @@ fun TokenApp(viewModel: MainViewModel, activity: FragmentActivity) {
                     onUnlock = { viewModel.unlock(activity) },
                     onProfile = viewModel::openProfile,
                     onRefresh = viewModel::refreshStatus,
-                    onLogin = viewModel::showLogin,
                 )
 
                 Screen.PROFILE -> ProfileScreen(
@@ -104,7 +91,7 @@ fun TokenApp(viewModel: MainViewModel, activity: FragmentActivity) {
                     onReset = { viewModel.reset(activity) },
                     onUnpair = viewModel::unpair,
                     onLogout = viewModel::logout,
-                    onLogin = viewModel::showLogin,
+                    onPairing = viewModel::showPairing,
                 )
             }
         }

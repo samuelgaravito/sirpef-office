@@ -769,6 +769,7 @@ cd backend
 | `npm run smoke:draft` | Regresión del borrador local del documento nuevo: al abrir una plantilla y volver a entrar el cuerpo no aparece en blanco, el borrador conserva lo escrito y los borradores heredados se reparan (necesita la API y la web de desarrollo levantadas). |
 | `npm run smoke:variables` | Regresión de espacios y saltos de línea en variables: las observaciones con varias líneas, sangrías o columnas alineadas llegan igual a la vista previa, al PDF y al DOCX. |
 | `npm run smoke:table-width` | Regresión del ancho de tablas (sin API ni base de datos): las columnas se reparten en porcentajes, una tabla más ancha que la hoja se acota al cuerpo y una tabla estrecha conserva su ancho. |
+| `npm run smoke:table-split` | Regresión de tablas más altas que una hoja (con Chrome, sin API ni base de datos): se parten por filas, repiten la cabecera, no pierden filas y el PDF conserva el alto físico de cada hoja. |
 | `npm run smoke:dates` | Con la API levantada, comprueba el filtro por fechas de Documentos: rango de hoy, rango vacío de mañana, fecha de creación y error claro si la fecha inicial es posterior a la final. |
 | `npm run smoke:ai-draft` | Regresión del asistente de redacción sin proveedor ni base de datos: sobre JSON con vallas, saneado TipTap, coacción de variables, cuerpo redactable y descarte del correlativo. |
 | `npm run smoke:ai-template` | Regresión de la elección de plantilla desde un encargo: validación del id propuesto por el modelo, caída a la heurística con JSON roto o id inventado, sin proveedor y con una sola plantilla. |
@@ -911,9 +912,12 @@ Recuerda definir secretos nuevos, HTTPS y una política de backups de PostgreSQL
   sincronización al guardar (dos editores simultáneos reciben 409 y pueden recargar). No hay
   cursores remotos ni CRDT.
 - **Paginación por bloques**: el editor, HTML, vista de impresión, PDF y DOCX cortan
-  entre bloques de nivel superior. Un párrafo, tabla o imagen más alto que una hoja hace
-  crecer la hoja en el editor; PDF/Word pueden fragmentarlo y el número de páginas puede
-  diferir en ese caso extremo.
+  entre bloques de nivel superior. Las tablas más altas que una hoja se **parten por filas**
+  al exportar (vista previa, HTML, PDF y DOCX), repitiendo la cabecera y sin cortar
+  `rowspan`; el editor sigue mostrando la tabla completa con un aviso. Un párrafo, una
+  imagen o una única fila más alta que una hoja siguen haciendo crecer la hoja en el editor
+  y pueden hacer que el número de páginas difiera en ese caso extremo. La franja de 5 mm
+  para la firma se reserva en el editor y en el PDF para que ambos corten igual.
 - **Control de cambios y comentarios**: el esquema de base de datos incluye `comments`,
   pero la UI de comentarios y el *tracked changes* completo quedan como siguiente paso.
 - **No importa `.docx` existentes** (decisión de alcance): solo se crean documentos nuevos

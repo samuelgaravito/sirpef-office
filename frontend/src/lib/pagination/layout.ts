@@ -167,11 +167,11 @@ export function buildPaginationLayout(
   const pageUseds = [...packed.pageUseds];
   if (packed.trailingBlankPage) pageUseds.push(0);
 
-  const pageHeights = pageUseds.map((used) =>
-    Math.max(
-      geometry.pageHeightPx,
-      geometry.topInsetPx + used + geometry.bottomInsetPx,
-    ),
+  // La hoja física solo crece cuando un bloque indivisible no cabe en el
+  // cuerpo útil (que ya descuenta cabecera, pie y la franja de firma).
+  const pageHeights = pageUseds.map(
+    (used) =>
+      geometry.pageHeightPx + Math.max(0, used - geometry.capacityPx),
   );
 
   const pageTops: number[] = [];

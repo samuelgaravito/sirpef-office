@@ -70,6 +70,12 @@ val allowScreenshots = providers.gradleProperty("allowScreenshots")
     .get()
     .toBoolean()
 
+// Escape temporal para redes internas sin TLS. Por defecto release exige HTTPS.
+val allowHttpRelease = providers.gradleProperty("allowHttpRelease")
+    .orElse("false")
+    .get()
+    .toBoolean()
+
 android {
     namespace = "ve.gob.mppef.sirpefoffice.token"
     compileSdk = 35
@@ -136,6 +142,15 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("release") {
+            if (allowHttpRelease) {
+                manifest.srcFile("src/release-http/AndroidManifest.xml")
+                res.srcDir("src/release-http/res")
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -167,10 +182,10 @@ android {
 
 // Antes de generar un release, avisa si falta la firma o si una URL no es segura.
 val releaseUrlErrors = buildList {
-    if (!effectiveReleaseSva.startsWith("https://")) {
+    if (!allowHttpRelease && !effectiveReleaseSva.startsWith("https://")) {
         add("SVA_BASE_URL debe usar https:// en release: $effectiveReleaseSva")
     }
-    if (!effectiveReleaseSirpef.startsWith("https://")) {
+    if (!allowHttpRelease && !effectiveReleaseSirpef.startsWith("https://")) {
         add("SIRPEF_BASE_URL debe usar https:// en release: $effectiveReleaseSirpef")
     }
     if (

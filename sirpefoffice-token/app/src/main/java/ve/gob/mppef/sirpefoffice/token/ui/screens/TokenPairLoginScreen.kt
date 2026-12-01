@@ -66,7 +66,6 @@ fun TokenPairLoginScreen(
     onPair: (String) -> Unit,
     onConfirmReplace: () -> Unit,
     onCancelReplace: () -> Unit,
-    onLoginMode: () -> Unit,
 ) {
     var code by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -201,19 +200,6 @@ fun TokenPairLoginScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = Slate,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(
-                        onClick = onLoginMode,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !state.pairing,
-                    ) {
-                        Text(
-                            "Ya tengo cuenta: iniciar sesión",
-                            color = Indigo,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
                 }
             }
         }

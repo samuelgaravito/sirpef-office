@@ -759,6 +759,12 @@
     grid-template-rows: auto 1fr auto;
   }
 
+  /* La misma franja de 5 mm que el PDF reserva para la firma, para que el
+     editor corte las hojas exactamente donde lo hará la exportación. */
+  .doc-sheet-wrap.is-paginated .doc-page-card {
+    padding-bottom: 5mm;
+  }
+
   .doc-page-card__label {
     position: absolute;
     top: -18px;

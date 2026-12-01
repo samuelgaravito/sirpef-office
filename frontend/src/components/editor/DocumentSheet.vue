@@ -415,7 +415,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="doc-sheet-wrap" :style="sheetStyle">
+  <div class="doc-sheet-wrap" :class="{ 'is-paginated': isPaginated }" :style="sheetStyle">
     <div
       ref="pagesEl"
       class="doc-pages"
@@ -542,7 +542,7 @@ onBeforeUnmount(() => {
       <span
         v-if="overflowPages.length > 0"
         class="doc-sheet-meta__warn"
-        :title="'Algún bloque es más alto que una hoja: la paginación lo deja crecer en lugar de partir el contenido.'"
+        :title="'Algún bloque (por ejemplo, una tabla larga) es más alto que una hoja. En el editor se deja crecer; al exportar, las tablas se dividen por filas y repiten la cabecera.'"
       >
         {{ overflowPages.length }}
         {{ overflowPages.length === 1 ? 'bloque supera' : 'bloques superan' }} la hoja

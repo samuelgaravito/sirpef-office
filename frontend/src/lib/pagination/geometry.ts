@@ -18,6 +18,9 @@ export function cmToPx(cm: number): number {
   return (cm * 96) / 2.54;
 }
 
+/** Franja que el PDF reserva al pie para la línea de firma (5 mm). */
+const SIGNATURE_STRIP_PX = (5 * 96) / 2.54;
+
 /**
  * Mide las zonas de cabecera y pie de una hoja ya renderizada.
  *
@@ -39,6 +42,8 @@ export function measurePageGeometry(
     pageHeightPx: safePageHeight,
     topInsetPx,
     bottomInsetPx,
-    capacityPx: Math.max(48, safePageHeight - topInsetPx - bottomInsetPx),
+    // Misma franja que `.doc-page` en el PDF: el editor y la exportación
+    // deben cortar las hojas en el mismo punto.
+    capacityPx: Math.max(48, safePageHeight - topInsetPx - bottomInsetPx - SIGNATURE_STRIP_PX),
   };
 }
