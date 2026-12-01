@@ -37,6 +37,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { api, downloadFile } from '@/api/client';
 import AssistantPanel from '@/components/ai/AssistantPanel.vue';
 import DocumentAiBar from '@/components/ai/DocumentAiBar.vue';
+import ExportAccessPanel from '@/components/documents/ExportAccessPanel.vue';
 import DocumentOutline from '@/components/editor/DocumentOutline.vue';
 import DocumentSheet from '@/components/editor/DocumentSheet.vue';
 import EditorToolbar from '@/components/editor/EditorToolbar.vue';
@@ -51,13 +52,18 @@ import NumberingBadge from '@/components/editor/NumberingBadge.vue';
 import RejectDocumentDialog from '@/components/inbox/RejectDocumentDialog.vue';
 import SendDocumentDialog from '@/components/inbox/SendDocumentDialog.vue';
 import BaseDropdown from '@/components/ui/BaseDropdown.vue';
+import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseSpinner from '@/components/ui/BaseSpinner.vue';
 import { useInboxBadge } from '@/composables/useInboxBadge';
 import { onRealtimeEvent } from '@/composables/useRealtime';
 import { useInlineAi } from '@/composables/useInlineAi';
 import { useToast } from '@/composables/useToast';
 import { useUiMode } from '@/composables/useUiMode';
-import { isDocumentMessage, type RealtimeMessage } from '@sirpefoffice/shared';
+import {
+  isDocumentMessage,
+  type ExportAccess,
+  type RealtimeMessage,
+} from '@sirpefoffice/shared';
 import { takeAiPrompt } from '@/lib/ai-prompt';
 import { errorMessage as explainError } from '@/lib/error-message';
 import { PaginationExtension } from '@/lib/pagination/extension';
@@ -326,6 +332,9 @@ const permission = ref<'owner' | 'editor' | 'viewer'>('viewer');
 const version = ref(1);
 const locked = ref(false);
 const canExport = ref(true);
+const exportAccess = ref<ExportAccess | null>(null);
+const exportUnlockOpen = ref(false);
+const exportPanel = ref<InstanceType<typeof ExportAccessPanel> | null>(null);
 const pendingMessage = ref<PendingMessageSummary | null>(null);
 const lastRejection = ref<DocumentRejection | null>(null);
 const reviewMessage = ref<InboxMessageDetail | null>(null);
@@ -987,6 +996,7 @@ async function load(): Promise<void> {
         response.document.status === 'cancelled') &&
       !response.emergencyEdit;
     canExport.value = response.canExport;
+    exportAccess.value = response.exportAccess ?? null;
     pendingMessage.value = response.document.pendingMessage ?? null;
     lastRejection.value = response.document.lastRejection ?? null;
     rejectionPanelOpen.value = true;
@@ -1072,9 +1082,16 @@ async function hydrateNewDocument(): Promise<void> {
   permission.value = 'owner';
   status.value = 'draft';
   locked.value = false;
-  // Todavía no hay documento: solo el administrador puede exportar, el
-  // asistente necesita que el jefe autorice la exportación al aprobar.
+  // Un borrador no se exporta: la exportación se habilita al firmar y sellar.
   canExport.value = auth.isAdmin;
+  exportAccess.value = {
+    signed: false,
+    allowed: auth.isAdmin,
+    unlockable: false,
+    unlocked: false,
+    unlockedUntil: null,
+    hasSigningDevice: false,
+  };
   pendingMessage.value = null;
   lastRejection.value = null;
   shares.value = [];
@@ -1555,38 +1572,67 @@ function confirmProvisionalNumber(): boolean {
   );
 }
 
+/** Refresca el estado de exportación (por ejemplo, tras consumir el QR). */
+async function refreshExportAccess(): Promise<void> {
+  const id = documentId.value;
+  if (!id) return;
+  try {
+    exportAccess.value = await api.get<ExportAccess>(`/documents/${id}/export-access`);
+  } catch {
+    // El siguiente intento de exportación dará el mensaje correcto.
+  }
+}
+
+/**
+ * Comprueba que la sesión actual puede descargar. Si el documento está
+ * firmado y el usuario es administrador pero falta el escaneo, abre la
+ * tarjeta del QR en lugar de dejar que el servidor rechace la descarga.
+ */
+function requireExportAccess(): boolean {
+  const access = exportAccess.value;
+  if (!access?.signed) {
+    toast.warning('Firma y envía el documento para poder exportarlo.');
+    return false;
+  }
+  if (!access.allowed) {
+    toast.error(EXPORT_FORBIDDEN_MESSAGE);
+    return false;
+  }
+  if (!access.unlocked) {
+    exportUnlockOpen.value = true;
+    return false;
+  }
+  return true;
+}
+
 async function exportAs(format: 'pdf' | 'docx' | 'html'): Promise<void> {
+  if (!requireExportAccess()) return;
   if (!confirmProvisionalNumber()) return;
   let id = documentId.value;
   if (!id) {
     if (!isNew.value) return;
     id = await materialize();
     if (!id) return;
-  }
-  if (!canExport.value) {
-    toast.error(EXPORT_FORBIDDEN_MESSAGE);
-    return;
   }
   try {
     if (dirty.value) await save(true, id);
     await downloadFile(`/documents/${id}/export/${format}`);
     toast.success(`Archivo ${format.toUpperCase()} generado`);
+    await refreshExportAccess();
   } catch (error) {
     toast.failure(error, 'No se pudo exportar');
+    await refreshExportAccess();
   }
 }
 
 async function printPreview(): Promise<void> {
+  if (!requireExportAccess()) return;
   if (!confirmProvisionalNumber()) return;
   let id = documentId.value;
   if (!id) {
     if (!isNew.value) return;
     id = await materialize();
     if (!id) return;
-  }
-  if (!canExport.value) {
-    toast.error(EXPORT_FORBIDDEN_MESSAGE);
-    return;
   }
   try {
     if (dirty.value) await save(true, id);
@@ -1595,8 +1641,10 @@ async function printPreview(): Promise<void> {
     const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
     window.open(url, '_blank', 'noopener');
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    await refreshExportAccess();
   } catch (error) {
     toast.failure(error, 'No se pudo abrir la vista previa');
+    await refreshExportAccess();
   }
 }
 
@@ -2425,27 +2473,44 @@ onBeforeUnmount(() => {
           <p class="px-2.5 pb-1 pt-1 text-[12px] font-semibold uppercase tracking-wide text-ink-subtle">
             Descargar
           </p>
-          <p v-if="!canExport" class="px-2.5 py-1.5 text-[12.5px] leading-snug text-ink-muted">
-            {{ EXPORT_FORBIDDEN_MESSAGE }}
-          </p>
-          <template v-else>
-            <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportAs('pdf')">
-              <FileText class="size-4" />
-              PDF
-            </button>
-            <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportAs('docx')">
-              <FileText class="size-4" />
-              Word (.docx)
-            </button>
-            <button v-if="!essential" type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportAs('html')">
-              <FileCode2 class="size-4" />
-              HTML
-            </button>
-            <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="printPreview">
-              <Printer class="size-4" />
-              Vista de impresión
+          <template v-if="exportAccess?.signed && exportAccess.allowed">
+            <template v-if="exportAccess.unlocked">
+              <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportAs('pdf')">
+                <FileText class="size-4" />
+                PDF
+              </button>
+              <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportAs('docx')">
+                <FileText class="size-4" />
+                Word (.docx)
+              </button>
+              <button v-if="!essential" type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="exportAs('html')">
+                <FileCode2 class="size-4" />
+                HTML
+              </button>
+              <button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink" @click="printPreview">
+                <Printer class="size-4" />
+                Vista de impresión
+              </button>
+            </template>
+            <button
+              v-else
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="exportUnlockOpen = true"
+            >
+              <Lock class="size-4" />
+              Desbloquear exportación
             </button>
           </template>
+          <p
+            v-else-if="exportAccess?.signed && !exportAccess.allowed"
+            class="px-2.5 py-1.5 text-[12.5px] leading-snug text-ink-muted"
+          >
+            {{ EXPORT_FORBIDDEN_MESSAGE }}
+          </p>
+          <p v-else class="px-2.5 py-1.5 text-[12.5px] leading-snug text-ink-muted">
+            La exportación se habilita cuando el documento esté firmado y sellado.
+          </p>
 
           <template v-if="!essential">
             <div class="my-1 border-t border-hairline" />
@@ -2713,7 +2778,10 @@ onBeforeUnmount(() => {
           Si necesitas cambiarlo, pide a quien lo aprobó que lo devuelva para corrección.
         </template>
         <template v-if="!canExport"> La exportación está reservada al administrador.</template>
-        <template v-else> Puedes exportarlo en PDF, Word o HTML.</template>
+        <template v-else-if="exportAccess && !exportAccess.unlockable">
+          Un administrador debe desbloquear la exportación con la app Firma.
+        </template>
+        <template v-else> Para exportarlo, desbloquéalo con la app Firma.</template>
       </span>
       <span class="chip">Solo lectura</span>
     </div>
@@ -3192,6 +3260,63 @@ onBeforeUnmount(() => {
       @close="sendOpen = false"
       @sent="onSent"
     />
+
+    <BaseModal
+      :open="exportUnlockOpen"
+      title="Desbloquear exportación"
+      description="Escanea el código con la app Firma. Cada código permite una descarga."
+      size="sm"
+      @close="exportUnlockOpen = false"
+    >
+      <ExportAccessPanel
+        v-if="exportAccess && documentId"
+        ref="exportPanel"
+        :document-id="documentId"
+        :access="exportAccess"
+        @access-change="exportAccess = $event"
+      >
+        <template #formats>
+          <div class="space-y-1.5">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm w-full"
+              @click="exportUnlockOpen = false; exportAs('pdf')"
+            >
+              <FileText class="size-4" />
+              PDF
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm w-full"
+              @click="exportUnlockOpen = false; exportAs('docx')"
+            >
+              <FileText class="size-4" />
+              Word (.docx)
+            </button>
+            <button
+              v-if="!essential"
+              type="button"
+              class="btn btn-outline btn-sm w-full"
+              @click="exportUnlockOpen = false; exportAs('html')"
+            >
+              <FileCode2 class="size-4" />
+              HTML
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm w-full"
+              @click="exportUnlockOpen = false; printPreview()"
+            >
+              <Printer class="size-4" />
+              Vista de impresión
+            </button>
+          </div>
+        </template>
+      </ExportAccessPanel>
+      <p v-else class="text-[13px] leading-relaxed text-ink-muted">
+        Guarda el documento para desbloquear la exportación.
+      </p>
+    </BaseModal>
 
     <div v-if="!canEdit" class="pointer-events-none fixed bottom-4 left-1/2 z-40 -translate-x-1/2">
       <span class="rounded-full bg-ink/85 px-3 py-1.5 text-[12.5px] font-medium text-white">

@@ -239,6 +239,13 @@
       "when": 1796044218501,
       "tag": "0033_closed_vanisher",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796134336882,
+      "tag": "0034_superb_joseph",
+      "breakpoints": true
     }
   ]
 }

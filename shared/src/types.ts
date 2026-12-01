@@ -528,6 +528,28 @@ export interface InboxSignatureSummary {
   signerName: string;
 }
 
+/**
+ * Estado de exportación para la sesión web actual.
+ *
+ * Exportar exige tres cosas: que el documento tenga una firma sellada
+ * vigente, que el usuario tenga permiso y que esta sesión web se haya
+ * desbloqueado escaneando un QR con el teléfono de firma.
+ */
+export interface ExportAccess {
+  /** Hay una firma sellada vigente sobre el documento. */
+  signed: boolean;
+  /** El usuario tiene permiso para exportar según las reglas de siempre. */
+  allowed: boolean;
+  /** Puede desbloquearse con QR: administrador, firmado y con permiso. */
+  unlockable: boolean;
+  /** La sesión web actual ya está desbloqueada. */
+  unlocked: boolean;
+  /** Caducidad del desbloqueo vigente, si existe. */
+  unlockedUntil: string | null;
+  /** El usuario tiene un teléfono de firma activo. */
+  hasSigningDevice: boolean;
+}
+
 export interface InboxMessageDetail extends InboxMessageSummary {
   recipients: InboxRecipient[];
   approvedByName: string | null;
@@ -538,8 +560,10 @@ export interface InboxMessageDetail extends InboxMessageSummary {
   allowSenderEdit: boolean;
   /** Si el remitente puede exportar el memo tras la aprobación. */
   allowSenderExport: boolean;
-  /** Si el usuario actual puede exportar el documento. */
+  /** Si el usuario actual puede exportar el documento (permiso, sin firma). */
   canExport: boolean;
+  /** Estado completo de exportación para esta sesión. */
+  exportAccess: ExportAccess;
   canApprove: boolean;
   /** El aprobador del memo puede anularlo si sigue aprobado y enviado. */
   canAnnul: boolean;

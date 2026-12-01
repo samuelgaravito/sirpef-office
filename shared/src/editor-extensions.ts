@@ -6,8 +6,10 @@ import Highlight from '@tiptap/extension-highlight';
 import { Image as BaseImage } from '@tiptap/extension-image';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
+import { Table, TableCell, TableHeader, TableRow, TableView } from '@tiptap/extension-table';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import { columnResizing, columnResizingPluginKey } from '@tiptap/pm/tables';
+import type { EditorView } from '@tiptap/pm/view';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import TextAlign from '@tiptap/extension-text-align';
@@ -20,6 +22,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { createImageNodeView, imageStyle } from './image-node-view.js';
 import type { ImageFloat } from './image-node-view.js';
 import { PageBreak } from './page-break.js';
+import { createTableResizeGuard } from './table-resize.js';
 
 /**
  * HardBreak de StarterKit con `Shift-Enter` únicamente.
@@ -293,16 +296,116 @@ const tableAttributes = {
   },
 };
 
-function tableStyle(node: { attrs?: Record<string, unknown> }, HTMLAttributes: Record<string, any>): string {
-  const attrs = node.attrs ?? {};
-  const width =
-    attrs.tableWidth === 'full' || attrs.tableWidth === '100%'
-      ? '100%'
-      : attrs.tableWidth === 'auto'
-        ? 'auto'
-        : attrs.tableWidth
-          ? `${Number(attrs.tableWidth)}px`
-          : '';
+/** Mismo mínimo de columna que usa TipTap (`cellMinWidth`). */
+const TABLE_CELL_MIN_WIDTH = 25;
+
+interface TableLayoutPlan {
+  /** `fixed` mantiene el reparto exacto; `auto` deja que el navegador ajuste. */
+  layout: 'fixed' | 'auto';
+  /** Valor CSS del ancho de la tabla, siempre acotado al 100 % del cuerpo. */
+  width: string;
+  /**
+   * Porcentajes por columna cuando el reparto se puede fijar. `null` significa
+   * conservar los anchos en píxeles que ya calculó TipTap.
+   */
+  columns: number[] | null;
+}
+
+/**
+ * Anchos de columna de la primera fila, desglosados por columna de la rejilla.
+ * `null` = columna sin ancho explícito (TipTap solo lo escribe al redimensionar).
+ */
+function gridColumnWidths(node: PMNode): (number | null)[] {
+  const row = node.firstChild;
+  if (!row) return [];
+
+  const widths: (number | null)[] = [];
+  row.forEach((cell) => {
+    const attrs = cell.attrs as { colspan?: unknown; colwidth?: unknown };
+    const colspan = Math.max(1, Math.round(Number(attrs.colspan) || 1));
+    const colwidth = Array.isArray(attrs.colwidth) ? attrs.colwidth : [];
+    for (let index = 0; index < colspan; index += 1) {
+      const width = Number(colwidth[index]);
+      widths.push(Number.isFinite(width) && width > 0 ? width : null);
+    }
+  });
+  return widths;
+}
+
+function roundPercent(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+/** Convierte pesos en porcentajes que suman exactamente 100 %. */
+function percentColumns(weights: readonly number[]): number[] {
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  if (!(total > 0)) {
+    return weights.map(() => roundPercent(100 / Math.max(1, weights.length)));
+  }
+
+  const percents = weights.map((weight) => roundPercent((weight / total) * 100));
+  const head = percents
+    .slice(0, -1)
+    .reduce((sum, value) => sum + value, 0);
+  percents[percents.length - 1] = roundPercent(100 - head);
+  return percents;
+}
+
+/**
+ * Decide cómo pintar la tabla para que **nunca** supere el ancho del cuerpo.
+ *
+ * El problema original: TipTap escribe los anchos de columna en píxeles y, con
+ * `table-layout: fixed`, el navegador ensancha la tabla hasta la suma de las
+ * columnas aunque se haya pedido el 100 %. Aquí se reparte en porcentajes y el
+ * ancho de la tabla queda acotado con `min(100%, Npx)`, de modo que una tabla
+ * estrecha sigue estrecha y una demasiado ancha se ajusta a la hoja.
+ */
+function planTableLayout(node: PMNode, cellMinWidth = TABLE_CELL_MIN_WIDTH): TableLayoutPlan {
+  const attrs = node.attrs as Record<string, unknown>;
+
+  if (attrs.tableWidth === 'auto') {
+    return { layout: 'auto', width: 'auto', columns: null };
+  }
+
+  const explicit = Number(attrs.tableWidth);
+  const fullWidth = attrs.tableWidth === 'full' || attrs.tableWidth === '100%';
+  const explicitPx =
+    !fullWidth && Number.isFinite(explicit) && explicit > 0 ? explicit : 0;
+
+  const widths = gridColumnWidths(node);
+  const known = widths.filter((width): width is number => width !== null);
+  const hasAny = known.length > 0;
+  const allKnown = widths.length > 0 && known.length === widths.length;
+
+  if (allKnown) {
+    const total = known.reduce((sum, width) => sum + width, 0);
+    const widthPx = explicitPx > 0 ? explicitPx : total;
+    return {
+      layout: 'fixed',
+      width: fullWidth ? '100%' : `min(100%, ${Math.max(1, Math.round(widthPx))}px)`,
+      columns: percentColumns(known),
+    };
+  }
+
+  // Solo una parte de las columnas tiene ancho (caso habitual tras arrastrar
+  // un borde una sola vez): el layout automático reparte el resto y
+  // `max-width: 100 %` impide que la suma de píxeles ensanche la hoja.
+  if (hasAny) {
+    return { layout: 'auto', width: '100%', columns: null };
+  }
+
+  // Sin anchos guardados: reparto igual, como hasta ahora, pero en porcentajes
+  // para que muchas columnas no fuercen la hoja con sus `min-width` en píxeles.
+  return {
+    layout: 'fixed',
+    width: explicitPx > 0 ? `min(100%, ${Math.max(1, Math.round(explicitPx))}px)` : '100%',
+    columns: widths.length > 0 ? percentColumns(widths.map(() => cellMinWidth)) : null,
+  };
+}
+
+function tableStyle(node: PMNode, HTMLAttributes: Record<string, any>): string {
+  const attrs = node.attrs as Record<string, unknown>;
+  const plan = planTableLayout(node);
   const align = String(attrs.tableAlign ?? '');
   const margin =
     align === 'center'
@@ -327,9 +430,80 @@ function tableStyle(node: { attrs?: Record<string, unknown> }, HTMLAttributes: R
     ? `--sd-table-bg:${String(attrs.tableBackground)}`
     : '';
 
-  return [HTMLAttributes.style, width ? `width:${width}` : '', margin, border, padding, background]
+  return [
+    HTMLAttributes.style,
+    `width:${plan.width}`,
+    'max-width:100%',
+    `table-layout:${plan.layout}`,
+    margin,
+    border,
+    padding,
+    background,
+  ]
     .filter(Boolean)
     .join(';');
+}
+
+/**
+ * Columnas del `<colgroup>`.
+ *
+ * Con porcentajes la tabla jamás puede exceder su contenedor. Cuando el
+ * reparto no se puede fijar (tabla automática o anchos parciales) se conservan
+ * los píxeles como pista y el layout automático hace el resto.
+ */
+function tableColElements(node: PMNode, plan: TableLayoutPlan): Array<[string, Record<string, any>]> {
+  if (plan.columns) {
+    return plan.columns.map((percent) => ['col', { style: `width:${percent}%` }]);
+  }
+
+  return gridColumnWidths(node).map((width) => {
+    const col: [string, Record<string, any>] = ['col', {}];
+    if (width !== null) col[1] = { style: `width:${Math.max(1, Math.round(width))}px` };
+    return col;
+  });
+}
+
+/**
+ * Vista de tabla del editor que aplica el mismo reparto que la exportación.
+ *
+ * Así la hoja paginada, la vista previa y el PDF muestran exactamente el mismo
+ * ancho, y arrastrar un borde no puede sacar la tabla de la página.
+ */
+export class FitTableView extends TableView {
+  constructor(
+    node: PMNode,
+    cellMinWidth: number,
+    view?: EditorView,
+    HTMLAttributes: Record<string, any> = {},
+  ) {
+    super(node, cellMinWidth, view, HTMLAttributes);
+    this.applyTableLayout();
+  }
+
+  override update(node: PMNode): boolean {
+    if (!super.update(node)) return false;
+    this.applyTableLayout();
+    return true;
+  }
+
+  private applyTableLayout(): void {
+    const plan = planTableLayout(this.node, this.cellMinWidth);
+    const table = this.table;
+    table.style.tableLayout = plan.layout;
+    table.style.width = plan.width;
+    table.style.maxWidth = '100%';
+    table.style.minWidth = '';
+
+    if (!plan.columns) return;
+    const cols = this.colgroup.children;
+    if (cols.length !== plan.columns.length) return;
+
+    for (let index = 0; index < cols.length; index += 1) {
+      const col = cols[index] as HTMLElement;
+      col.style.width = `${plan.columns[index] ?? 0}%`;
+      col.style.minWidth = '0';
+    }
+  }
 }
 
 export const ExtendedTable = Table.extend({
@@ -349,9 +523,19 @@ export const ExtendedTable = Table.extend({
   addProseMirrorPlugins() {
     const plugins = this.parent?.() ?? [];
     if (!this.options.resizable) return plugins;
-    if (plugins.some((plugin) => plugin.spec.key === columnResizingPluginKey)) return plugins;
+
+    // El arrastre propio debe recibir el mousedown antes que el nativo.
+    const guard = createTableResizeGuard({
+      cellMinWidth: this.options.cellMinWidth,
+      lastColumnResizable: this.options.lastColumnResizable,
+    });
+
+    if (plugins.some((plugin) => plugin.spec.key === columnResizingPluginKey)) {
+      return [guard, ...plugins];
+    }
 
     return [
+      guard,
       columnResizing({
         handleWidth: this.options.handleWidth,
         cellMinWidth: this.options.cellMinWidth,
@@ -364,16 +548,21 @@ export const ExtendedTable = Table.extend({
   },
 
   renderHTML({ node, HTMLAttributes }) {
-    const next = { ...HTMLAttributes };
+    const plan = planTableLayout(node, this.options.cellMinWidth);
     const style = tableStyle(node, HTMLAttributes);
-    if (style) next.style = style;
-    return (
-      (this.parent as ((props: any) => any) | undefined)?.({ node, HTMLAttributes: next }) ?? [
-        'table',
-        next,
-        0,
-      ]
+    const attributes = mergeAttributes(
+      this.options.HTMLAttributes ?? {},
+      HTMLAttributes,
+      style ? { style } : {},
     );
+    const columns = tableColElements(node, plan);
+
+    return [
+      'table',
+      attributes,
+      ...(columns.length > 0 ? [['colgroup', {}, ...columns]] : []),
+      ['tbody', 0],
+    ];
   },
 });
 
@@ -408,6 +597,8 @@ export function createEditorExtensions(options?: {
     ...(options?.pageBreak === false ? [] : [PageBreak]),
     ExtendedTable.configure({
       resizable: true,
+      // El mismo reparto de anchos que la exportación, también al editar.
+      View: FitTableView,
       // Un clic cerca del borde seleccionaba la tabla entera y el siguiente
       // carácter la reemplazaba. Las acciones de tabla tienen su propio menú.
       allowTableNodeSelection: false,

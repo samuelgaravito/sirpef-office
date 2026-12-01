@@ -87,6 +87,16 @@ interface SirpefApi {
         @Body body: ChallengeRequest,
     ): ChallengeResponse
 
+    @POST("mobile/export-unlock/preview")
+    suspend fun exportUnlockPreview(
+        @Body body: ExportUnlockRequest,
+    ): ExportUnlockPreview
+
+    @POST("mobile/export-unlock")
+    suspend fun exportUnlock(
+        @Body body: ExportUnlockRequest,
+    ): ExportUnlockResponse
+
     @GET("mobile/token/status")
     suspend fun tokenStatus(): TokenStatus
 

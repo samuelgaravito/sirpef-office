@@ -8,8 +8,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,12 +48,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -65,11 +61,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import ve.gob.mppef.sirpefoffice.firma.BuildConfig
 import ve.gob.mppef.sirpefoffice.firma.ui.LoginStep
 import ve.gob.mppef.sirpefoffice.firma.ui.UiState
 import ve.gob.mppef.sirpefoffice.firma.ui.components.BrandMark
+import ve.gob.mppef.sirpefoffice.firma.ui.components.focusBringIntoViewOnIme
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Background
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.BrandMint
 import ve.gob.mppef.sirpefoffice.firma.ui.theme.Danger
@@ -90,6 +86,7 @@ fun DailyLoginScreen(
     onSubmit: (String?, String?) -> Unit,
     onRecoveryMode: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onPassword: () -> Unit,
 ) {
     var identifier by rememberSaveable { mutableStateOf(state.loginIdentifier) }
     var code by rememberSaveable { mutableStateOf("") }
@@ -103,8 +100,8 @@ fun DailyLoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding(),
         ) {
             Box(
@@ -204,6 +201,30 @@ fun DailyLoginScreen(
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+            TextButton(
+                onClick = onPassword,
+                enabled = !state.loading,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Entrar con contraseña",
+                    color = Indigo,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                "Si no tienes el Token a mano, entra con tu contraseña para consultar " +
+                    "y volver a vincularlo. Firmar siempre pedirá el código.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Slate,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+                textAlign = TextAlign.Center,
+            )
+
             Spacer(Modifier.height(18.dp))
             Text(
                 "Firma electrónica simple auditada · v${BuildConfig.VERSION_NAME}",
@@ -274,8 +295,6 @@ private fun IdentifierStep(
     error: String?,
     onSubmit: () -> Unit,
 ) {
-    val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
         keyboard?.hide()
@@ -311,12 +330,7 @@ private fun IdentifierStep(
             keyboardActions = KeyboardActions(onDone = { if (identifier.isNotBlank()) submit() }),
             modifier = Modifier
                 .fillMaxWidth()
-                .bringIntoViewRequester(requester)
-                .onFocusChanged {
-                    if (it.isFocused) {
-                        scope.launch { requester.bringIntoView() }
-                    }
-                },
+                .focusBringIntoViewOnIme(),
             enabled = !loading,
         )
 
@@ -367,8 +381,6 @@ private fun TotpStep(
     onRecoveryMode: (Boolean) -> Unit,
 ) {
     val user = state.loginChallenge?.user
-    val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
         keyboard?.hide()
@@ -419,12 +431,7 @@ private fun TotpStep(
                 keyboardActions = KeyboardActions(onDone = { if (recovery.isNotBlank()) submit() }),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .bringIntoViewRequester(requester)
-                    .onFocusChanged {
-                        if (it.isFocused) {
-                            scope.launch { requester.bringIntoView() }
-                        }
-                    },
+                    .focusBringIntoViewOnIme(),
                 enabled = !state.loading,
             )
         } else {
@@ -444,12 +451,7 @@ private fun TotpStep(
                 keyboardActions = KeyboardActions(onDone = { if (code.length == 6) submit() }),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .bringIntoViewRequester(requester)
-                    .onFocusChanged {
-                        if (it.isFocused) {
-                            scope.launch { requester.bringIntoView() }
-                        }
-                    },
+                    .focusBringIntoViewOnIme(),
                 enabled = !state.loading,
             )
             Spacer(Modifier.height(10.dp))

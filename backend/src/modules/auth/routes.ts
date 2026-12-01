@@ -120,7 +120,8 @@ const mobileLoginSchema = z.object({
 });
 
 const tokenPairSchema = z.object({
-  code: z.string().trim().min(4).max(40),
+  // Acepta también códigos de recuperación de 6 palabras + 2 dígitos.
+  code: z.string().trim().min(4).max(120),
   deviceId: z.string().trim().min(8).max(200),
   deviceLabel: z.string().trim().max(120).optional(),
   replace: z.boolean().optional(),
@@ -1042,10 +1043,17 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       if (!requestDevice || requestDevice !== stored.deviceId) {
         throw unauthorized('La sesión no pertenece a este dispositivo');
       }
+      // El teléfono Token no tiene login diario: su sesión solo consulta el
+      // estado y permite desvincular. El secreto TOTP vive cifrado en el
+      // teléfono, así que no se le exige reautenticación periódica. Si no,
+      // la app Token cerraría sesión cada día y el usuario se quedaría sin el
+      // código que la app Firma necesita para entrar.
+      const kind = normalizeClientKind(stored.clientKind);
       const maxAgeMs = env.MOBILE_REAUTH_HOURS * 60 * 60 * 1000;
       if (
-        env.MOBILE_REAUTH_HOURS === 0 ||
-        Date.now() - stored.authAt.getTime() > maxAgeMs
+        kind !== 'token' &&
+        (env.MOBILE_REAUTH_HOURS === 0 ||
+          Date.now() - stored.authAt.getTime() > maxAgeMs)
       ) {
         throw new AppError(
           401,

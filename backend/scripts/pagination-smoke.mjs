@@ -338,6 +338,95 @@ try {
     `  · tabla ${tableState.rows}×${tableState.columns} · ${tableState.scrollWidth}px dentro de ${tableState.rootWidth}px`,
   );
 
+  console.log('→ Arrastrar una columna hasta el borde');
+  await page.keyboard.press('Escape');
+  await wait(200);
+
+  const readTable = () =>
+    page.evaluate(() => {
+      const root = document.querySelector('.doc-paged-flow .tiptap');
+      const table = root?.querySelector('table');
+      if (!root || !table) return null;
+      const rootRect = root.getBoundingClientRect();
+      const style = getComputedStyle(root);
+      const right = rootRect.right - parseFloat(style.paddingRight || '0');
+      const rect = table.getBoundingClientRect();
+      return {
+        width: Math.round(rect.width),
+        rootWidth: Math.round(
+          rootRect.width -
+            parseFloat(style.paddingLeft || '0') -
+            parseFloat(style.paddingRight || '0'),
+        ),
+        overflows: rect.right > right + 1,
+        layout: getComputedStyle(table).tableLayout,
+        cols: [...table.querySelectorAll('col')].map((col) =>
+          Math.round(col.getBoundingClientRect().width),
+        ),
+      };
+    });
+
+  const columnEdge = await page.evaluate(() => {
+    const table = document.querySelector('.doc-paged-flow .tiptap table');
+    if (!table) return null;
+    table.scrollIntoView({ block: 'center' });
+    const header = table.querySelector('th');
+    if (!header) return null;
+    const rect = header.getBoundingClientRect();
+    return { x: rect.right - 2, y: rect.top + rect.height / 2 };
+  });
+  assert(columnEdge, 'No se encontró el borde de la columna para arrastrar');
+
+  const beforeDrag = await readTable();
+  assert(beforeDrag, 'La tabla no está visible antes de arrastrar');
+
+  await page.mouse.move(columnEdge.x, columnEdge.y);
+  await wait(400);
+  await page.mouse.down();
+  await page.mouse.move(columnEdge.x + 480, columnEdge.y, { steps: 12 });
+  await wait(250);
+
+  // La clave: con el ratón todavía pulsado la tabla ya está dentro.
+  const midDrag = await readTable();
+  assert(midDrag, 'La tabla desapareció durante el arrastre');
+  assert(
+    !midDrag.overflows,
+    `La tabla se sale de la hoja durante el arrastre: ${midDrag.width}px`,
+  );
+
+  await page.mouse.up();
+  await wait(1200);
+  const draggedTable = await readTable();
+  assert(draggedTable, 'La tabla desapareció tras arrastrar la columna');
+  assert(
+    !draggedTable.overflows,
+    `Arrastrar la columna sacó la tabla de la hoja: ${draggedTable.width}px`,
+  );
+  assert(
+    draggedTable.width <= draggedTable.rootWidth + 1,
+    `La tabla arrastrada mide ${draggedTable.width}px en ${draggedTable.rootWidth}px`,
+  );
+  assert(
+    draggedTable.cols[0] > beforeDrag.cols[0] + 10 &&
+      draggedTable.cols[1] < beforeDrag.cols[1] - 10,
+    `El borde no repartió el ancho con la vecina: ${beforeDrag.cols} → ${draggedTable.cols}`,
+  );
+  assert(
+    Math.abs(
+      draggedTable.cols[0] +
+        draggedTable.cols[1] -
+        (beforeDrag.cols[0] + beforeDrag.cols[1]),
+    ) <= 1,
+    `El ancho del par cambió al arrastrar: ${beforeDrag.cols} → ${draggedTable.cols}`,
+  );
+  assert(
+    Math.abs(draggedTable.width - beforeDrag.width) <= 2,
+    `La tabla cambió de ancho al mover un borde interior: ${beforeDrag.width} → ${draggedTable.width}`,
+  );
+  console.log(
+    `  · durante: ${midDrag.width}px · después: ${draggedTable.width}px (${draggedTable.layout}) · columnas ${beforeDrag.cols[0]}+${beforeDrag.cols[1]} → ${draggedTable.cols[0]}+${draggedTable.cols[1]}`,
+  );
+
   await page.screenshot({ path: '/tmp/opencode/pagination-smoke.png' });
   await page.evaluate(() => {
     const main = document.querySelector('main.overflow-auto');

@@ -379,6 +379,11 @@
     overflow: hidden;
     background: var(--sd-table-bg, transparent);
   }
+  /* Red de seguridad: el nodo de tabla ya acota sus columnas, pero el envoltorio
+     nunca debe dejar que la tabla se pinte fuera de la hoja. */
+  .tiptap .tableWrapper {
+    max-width: 100%;
+  }
   .tiptap th,
   .tiptap td {
     border: var(--sd-table-border, 1px solid var(--color-hairline-strong));

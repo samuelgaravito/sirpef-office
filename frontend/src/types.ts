@@ -7,6 +7,7 @@ import type {
   DocumentRejection,
   DocumentStatus,
   DocumentSummary,
+  ExportAccess,
   InboxMessageDetail,
   InboxMessageStatus,
   InboxMessageSummary,
@@ -115,6 +116,8 @@ export type TemplatePermission = 'owner' | 'editor' | 'viewer';
 
 export interface DocumentDetailResponse {
   canExport: boolean;
+  /** Estado completo de exportación para esta sesión web. */
+  exportAccess: ExportAccess;
   /** Solo el admin que aprobó la versión vigente puede abrir una emergencia. */
   canEmergencyEdit: boolean;
   /** Edición de emergencia abierta por el usuario actual, si existe. */
@@ -215,6 +218,7 @@ export type {
   DocumentRejection,
   DocumentStatus,
   DocumentSummary,
+  ExportAccess,
   InboxMessageDetail,
   InboxMessageStatus,
   InboxMessageSummary,

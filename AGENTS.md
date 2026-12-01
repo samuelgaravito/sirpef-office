@@ -54,6 +54,9 @@ cd mobile && ./gradlew :app:assembleDebug
 cd sirpefoffice-token && ./gradlew :app:testDebugUnitTest
 cd sirpefoffice-token && ./gradlew :app:lintDebug
 cd sirpefoffice-token && ./gradlew :app:assembleDebug
+
+# APK de desarrollo para teléfono físico en la misma Wi-Fi
+JAVA_HOME=/ruta/al/jdk17 ./scripts/build-dev-wifi.sh
 ```
 
 - **La API no se compila**: corre TypeScript directo con `tsx` (también en producción:
@@ -90,6 +93,9 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
   `smoke:errors:db` sí necesita PostgreSQL real.
 - `npm run smoke:ai-draft` prueba el asistente de redacción con un `fetch` simulado →
   **no necesita proveedor ni base de datos**.
+- `npm run smoke:table-width` prueba que las tablas reparten sus columnas en porcentajes y
+  nunca desbordan el cuerpo: una tabla ancha se acota, una estrecha conserva su ancho y los
+  anchos parciales usan layout automático. **No necesita API, base de datos ni Chrome.**
 - `npm run smoke:ai-template` prueba la elección de plantilla con un `fetch` simulado →
   **no necesita proveedor ni base de datos**.
 - `npm run smoke:ai-ask` prueba la interpretación del modo consulta con un `fetch` simulado →
@@ -111,6 +117,9 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
   reales**: refresh/logout nativo, registro de clave EC, vinculación de Token, challenge,
   autorización TOTP, aprobación + firma, PDF sellado, certificado y verificación pública.
   Limpia sus datos y archivos al final.
+- `npm run smoke:export-unlock` prueba la exportación protegida contra **PostgreSQL y
+  Chrome**: sin firma sellada no se exporta, sin desbloqueo responde 403, el teléfono
+  canjea el QR, la primera descarga se entrega y el desbloqueo se consume.
 - `npm run smoke:token` prueba el token TOTP y la autorización de firma contra PostgreSQL:
   vectores RFC 6238, vinculación, códigos de recuperación, replay, reset y limpieza.
 - `npm run smoke:emergency-edit` prueba la edición de emergencia con TOTP: solo el
@@ -221,6 +230,6 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d
   `docs/FIREBASE.md` = pasos para activar FCM en Android; `docs/TOKEN.md` = segunda app
   Android, TOTP, vinculación, recuperación, retorno a Firma y edición de emergencia.
 - La tabla de variables del README y `docs/ARQUITECTURA.md` están **al día** con el código
-  (`ACCESS_TOKEN_TTL=8h`, `REFRESH_TOKEN_TTL_DAYS=90`, **4 diseños** y **30 tablas**), pero
+  (`ACCESS_TOKEN_TTL=8h`, `REFRESH_TOKEN_TTL_DAYS=90`, **4 diseños** y **32 tablas**), pero
   compruébalo: si vuelve a haber discrepancia, **manda el código ejecutable**.
 - Si el README y el código discrepan, **manda el código ejecutable**.

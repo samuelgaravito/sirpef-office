@@ -36,12 +36,17 @@ import ve.gob.mppef.sirpefoffice.token.data.TokenStatus
 import ve.gob.mppef.sirpefoffice.token.data.UnpairRequest
 import ve.gob.mppef.sirpefoffice.token.data.Totp
 import ve.gob.mppef.sirpefoffice.token.data.toUserMessage
+import java.time.Instant
 
 enum class Screen { LOGIN, LINK, TOKEN, PROFILE }
+
+/** La pantalla LOGIN puede pedir credenciales o un código de vinculación. */
+enum class LoginRoute { SESSION, PAIR }
 
 data class UiState(
     val initialized: Boolean = false,
     val screen: Screen = Screen.LOGIN,
+    val loginRoute: LoginRoute = LoginRoute.SESSION,
     val session: StoredSession? = null,
     val status: TokenStatus? = null,
     val material: TokenMaterial? = null,
@@ -78,7 +83,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 _state.update {
                     it.copy(
                         initialized = true,
-                        screen = Screen.LOGIN,
+                        screen = screenWithoutSession(),
                     )
                 }
                 return@launch
@@ -94,9 +99,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     _state.update {
                         it.copy(
                             initialized = true,
-                            screen = Screen.LOGIN,
+                            screen = screenWithoutSession(),
                             session = null,
-                            error = "La sesión expiró. Vuelve a iniciar sesión.",
+                            error = SESSION_GONE_MESSAGE,
                         )
                     }
                     return@launch
@@ -108,6 +113,56 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
             _state.update { it.copy(session = session, initialized = true) }
             loadStatus(showErrors = false)
+        }
+    }
+
+    /**
+     * El secreto TOTP vive cifrado en este teléfono, así que la falta de
+     * sesión no debe ocultar el código: solo impide consultar el estado.
+     */
+    private fun screenWithoutSession(): Screen =
+        if (container.secretStore.hasSecret()) Screen.TOKEN else Screen.LOGIN
+
+    /**
+     * Reset y desvincular exigen una sesión reciente. Si el servidor la
+     * rechaza, se vuelve al login sin tocar el secreto: el código sigue
+     * funcionando aunque la operación sensible necesite credenciales.
+     */
+    private fun handleTokenSessionExpired(error: Exception): Boolean {
+        val http = error as? HttpException ?: return false
+        if (http.code() != 401) return false
+        container.sessionStore.clear()
+        _state.update {
+            it.copy(
+                loading = false,
+                session = null,
+                screen = Screen.LOGIN,
+                loginRoute = LoginRoute.SESSION,
+                error = "Vuelve a iniciar sesión para restablecer o desvincular el Token. El código sigue funcionando.",
+            )
+        }
+        return true
+    }
+
+    fun showLogin() {
+        _state.update {
+            it.copy(
+                screen = Screen.LOGIN,
+                loginRoute = LoginRoute.SESSION,
+                error = null,
+                info = null,
+            )
+        }
+    }
+
+    fun showPairing() {
+        _state.update {
+            it.copy(
+                screen = Screen.LOGIN,
+                loginRoute = LoginRoute.PAIR,
+                error = null,
+                info = null,
+            )
         }
     }
 
@@ -130,7 +185,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 val session = container.sirpefApi.exchange(MobileSvaRequest(svaToken))
                 container.sessionStore.save(session)
-                _state.update { it.copy(session = session, loading = false, error = null) }
+                _state.update {
+                    it.copy(
+                        session = session,
+                        loading = false,
+                        loginRoute = LoginRoute.SESSION,
+                        error = null,
+                    )
+                }
                 loadStatus(showErrors = true)
             } catch (error: Exception) {
                 _state.update { it.copy(loading = false, error = error.toUserMessage()) }
@@ -154,7 +216,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     LocalLoginRequest(email = email.trim(), password = password),
                 )
                 container.sessionStore.save(session)
-                _state.update { it.copy(session = session, loading = false, error = null) }
+                _state.update {
+                    it.copy(
+                        session = session,
+                        loading = false,
+                        loginRoute = LoginRoute.SESSION,
+                        error = null,
+                    )
+                }
                 loadStatus(showErrors = true)
             } catch (error: Exception) {
                 _state.update { it.copy(loading = false, error = error.toUserMessage()) }
@@ -173,20 +242,28 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             try {
                 val status = container.sirpefApi.tokenStatus()
                 container.secretStore.saveClock(status.serverTime)
+                val hasSecret = container.secretStore.hasSecret()
                 val savedUpdatedAt = container.secretStore.savedSecretUpdatedAt()
                 val savedUserId = container.secretStore.savedUserId()
+                val currentUserId = _state.value.session?.user?.id
                 val otherUser =
-                    container.secretStore.hasSecret() &&
+                    hasSecret &&
                         !savedUserId.isNullOrBlank() &&
-                        savedUserId != _state.value.session?.user?.id
+                        !currentUserId.isNullOrBlank() &&
+                        savedUserId != currentUserId
+                // El servidor sabe qué teléfono tiene el Token activo: es la
+                // señal más fiable de que este fue reemplazado por otro.
+                val otherDevice =
+                    status.paired &&
+                        hasSecret &&
+                        !status.pairedDeviceId.isNullOrBlank() &&
+                        status.pairedDeviceId != container.sessionStore.deviceId
                 val localStale =
                     status.paired &&
-                        container.secretStore.hasSecret() &&
-                        !status.secretUpdatedAt.isNullOrBlank() &&
-                        !savedUpdatedAt.isNullOrBlank() &&
-                        status.secretUpdatedAt != savedUpdatedAt
+                        hasSecret &&
+                        timestampsDiffer(status.secretUpdatedAt, savedUpdatedAt)
 
-                val cleared = !status.paired || otherUser || localStale
+                val cleared = !status.paired || otherUser || otherDevice || localStale
                 if (cleared) {
                     container.secretStore.clear()
                     ticker?.cancel()
@@ -196,6 +273,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 val screen = when {
                     !status.paired -> Screen.LINK
                     otherUser -> Screen.LINK
+                    otherDevice -> Screen.LINK
                     localStale -> Screen.LINK
                     container.secretStore.hasSecret() -> Screen.TOKEN
                     else -> Screen.LINK
@@ -203,8 +281,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
                 val message = when {
                     otherUser -> "Este teléfono estaba vinculado a otra cuenta. Vincula el Token de esta cuenta."
-                    localStale -> "Este teléfono fue reemplazado por otro Token. Vuelve a vincularlo."
-                    !status.paired -> null
+                    otherDevice || localStale -> "Otro teléfono reemplazó este Token. Vuelve a vincularlo desde la app Firma."
                     else -> null
                 }
 
@@ -226,9 +303,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     _state.update {
                         it.copy(
                             initialized = true,
-                            screen = Screen.LOGIN,
+                            screen = screenWithoutSession(),
                             session = null,
-                            error = "La sesión expiró. Vuelve a iniciar sesión.",
+                            error = SESSION_GONE_MESSAGE,
                         )
                     }
                     return@launch
@@ -256,6 +333,18 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    /**
+     * Solo se considera obsoleto cuando ambas fechas son válidas y
+     * representan instantes distintos. Una fecha en blanco o ilegible no debe
+     * borrar el Token del teléfono.
+     */
+    private fun timestampsDiffer(first: String?, second: String?): Boolean {
+        if (first.isNullOrBlank() || second.isNullOrBlank()) return false
+        val a = runCatching { Instant.parse(first) }.getOrNull()
+        val b = runCatching { Instant.parse(second) }.getOrNull()
+        return a != null && b != null && a != b
     }
 
     fun pair(code: String, mode: String, replace: Boolean, activity: FragmentActivity) {
@@ -299,6 +388,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         material = material,
                         status = status,
                         screen = Screen.TOKEN,
+                        loginRoute = LoginRoute.SESSION,
                         info = "Teléfono vinculado. El código ya está disponible.",
                         error = null,
                     )
@@ -387,6 +477,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         material = material,
                         status = status,
                         screen = Screen.TOKEN,
+                        loginRoute = LoginRoute.SESSION,
                         info = "Teléfono vinculado. El código ya está disponible.",
                         error = null,
                     )
@@ -462,7 +553,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         loading = false,
                         material = null,
                         screen = Screen.LINK,
-                        error = error.message,
+                        error = error.message +
+                            " Si ya estaba vinculado, usa un código de recuperación en la app Firma o pide a un administrador que restablezca tu Token.",
                     )
                 }
             } catch (error: Exception) {
@@ -552,6 +644,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 startTicker()
             } catch (error: Exception) {
+                if (handleTokenSessionExpired(error)) return@launch
                 _state.update { it.copy(loading = false, error = error.toUserMessage()) }
             }
         }
@@ -575,6 +668,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
             } catch (error: Exception) {
+                if (handleTokenSessionExpired(error)) return@launch
                 _state.update { it.copy(loading = false, error = error.toUserMessage()) }
             }
         }
@@ -597,7 +691,20 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         statusJob?.cancel()
         lock()
         container.sessionStore.clear()
-        _state.value = UiState(initialized = true, screen = Screen.LOGIN)
+        val hasSecret = container.secretStore.hasSecret()
+        _state.update {
+            it.copy(
+                initialized = true,
+                session = null,
+                screen = if (hasSecret) Screen.TOKEN else Screen.LOGIN,
+                loginRoute = LoginRoute.SESSION,
+                material = null,
+                code = null,
+                status = null,
+                info = "Sesión cerrada. El Token sigue guardado en este teléfono.",
+                error = null,
+            )
+        }
         if (session != null) {
             viewModelScope.launch {
                 runCatching {
@@ -605,6 +712,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val SESSION_GONE_MESSAGE =
+            "Tu sesión caducó. El código sigue funcionando; inicia sesión para consultar el estado o desvincular el Token."
     }
 
     fun clearMessages() {
