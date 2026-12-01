@@ -96,6 +96,9 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
 - `npm run smoke:table-width` prueba que las tablas reparten sus columnas en porcentajes y
   nunca desbordan el cuerpo: una tabla ancha se acota, una estrecha conserva su ancho y los
   anchos parciales usan layout automático. **No necesita API, base de datos ni Chrome.**
+- `npm run smoke:table-split` prueba que una tabla más alta que una hoja se parte por filas
+  con la cabecera repetida, sin perder filas y sin páginas en blanco; comprueba el layout y
+  el PDF real. **Necesita Chrome, no API ni base de datos.**
 - `npm run smoke:ai-template` prueba la elección de plantilla con un `fetch` simulado →
   **no necesita proveedor ni base de datos**.
 - `npm run smoke:ai-ask` prueba la interpretación del modo consulta con un `fetch` simulado →
