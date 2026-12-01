@@ -464,7 +464,7 @@ reemplazarla:
 | Paquete | `ve.gob.mppef.sirpefoffice.firma` | `ve.gob.mppef.sirpefoffice.firma.dev` |
 | Nombre | SirpefOffice Firma | SirpefOffice Firma Dev |
 | Versión | `0.3.1` | `0.3.1-dev` |
-| API | `http://sirpefoffice.mppef.gob.ve/api/` (HTTP temporal) | `http://10.0.2.2:3101/api/` |
+| API | `http://10.90.20.21:3101/api/` (Wi-Fi + HTTP temporal) | `http://10.0.2.2:3101/api/` |
 | Firma | keystore de producción | clave debug |
 | Rama | `main` | `develop` |
 
@@ -561,7 +561,7 @@ temporal por HTTP con `-PallowHttpRelease=true`:
 ```bash
 ./gradlew :app:assembleRelease \
   -PsvaBaseUrl=http://bfesirpef.mppef.gob.ve/ \
-  -PsirpefBaseUrl=http://sirpefoffice.mppef.gob.ve/api/ \
+  -PsirpefBaseUrl=http://10.90.20.21:3101/api/ \
   -PallowHttpRelease=true
 ```
 

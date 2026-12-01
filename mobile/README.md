@@ -71,7 +71,7 @@ HTTP con `-PallowHttpRelease=true`:
 ```bash
 ./gradlew :app:assembleRelease \
   -PsvaBaseUrl=http://bfesirpef.mppef.gob.ve/ \
-  -PsirpefBaseUrl=http://sirpefoffice.mppef.gob.ve/api/ \
+  -PsirpefBaseUrl=http://10.90.20.21:3101/api/ \
   -PallowHttpRelease=true
 ```
 

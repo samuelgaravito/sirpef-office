@@ -142,6 +142,15 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("release") {
+            if (allowHttpRelease) {
+                manifest.srcFile("src/release-http/AndroidManifest.xml")
+                res.srcDir("src/release-http/res")
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
