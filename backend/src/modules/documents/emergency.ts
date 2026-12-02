@@ -14,7 +14,7 @@ import {
 import { logActivity } from '../../lib/activity.js';
 import type { AuthenticatedUser } from '../../lib/auth-guard.js';
 import { assertDocumentDataComplete } from '../../lib/document-data.js';
-import { AppError, conflict, forbidden, notFound } from '../../lib/errors.js';
+import { AppError, conflict, forbidden, locked, notFound } from '../../lib/errors.js';
 import { canonicalContentHash } from '../../lib/signature.js';
 import { saveVersion } from '../../lib/versions.js';
 import { verifyUserTotp } from '../token/service.js';
@@ -111,6 +111,9 @@ export async function assertEmergencyEditor(
   edit: typeof documentEmergencyEdits.$inferSelect;
 }> {
   const document = await loadDocument(documentId);
+  if (document.status === 'cancelled') {
+    throw locked('El documento está anulado; ya no se puede editar de emergencia.');
+  }
   await assertApprover(user, document);
   const edit = await activeEmergencyEdit(user.sub, documentId);
   if (!edit) {
@@ -361,6 +364,12 @@ export async function finishEmergencyEdit(input: {
         updatedAt: now,
       })
       .where(eq(documentEmergencyEdits.id, edit.id));
+    // El contenido volvió al original: se cierra la marca de emergencia para
+    // que el documento no quede bloqueado de forma irrecuperable.
+    await db
+      .update(documents)
+      .set({ emergencyEditOpen: false, updatedAt: now })
+      .where(eq(documents.id, document.id));
     await logActivity(input.user.sub, 'document', document.id, 'emergency_edit_cancelled', {
       emergencyEditId: edit.id,
       reason: 'Sin cambios',

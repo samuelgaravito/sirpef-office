@@ -47,6 +47,7 @@ import {
   assertDocumentMutable,
   getDocumentAccess,
   getExportAccess,
+  getTemplateAccess,
   isDocumentLocked,
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
@@ -56,7 +57,7 @@ import {
   previewDocumentNumber,
   templateNumberingFrom,
 } from '../../lib/counter.js';
-import { badRequest, conflict, forbidden, internal, locked, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, forbidden, internal, locked, notFound } from '../../lib/errors.js';
 import { resolveTemplateDesign } from '../../lib/active-design.js';
 import { sameJson } from '../../lib/json.js';
 import { saveVersion } from '../../lib/versions.js';
@@ -241,6 +242,22 @@ function defaultData(schema: VariableDef[]): VariableValues {
 }
 
 /* ─────────────────────────────── Rutas ──────────────────────────────── */
+
+/** Título de la copia: «X (copia)», «X (copia 2)», «X (copia 3)»… */
+function nextCopyTitle(original: string, existingTitles: Iterable<string>): string {
+  const clean = original.trim().slice(0, 240) || 'Documento sin título';
+  const match = clean.match(/^(.*) \(copia(?: (\d+))?\)$/i);
+  const base = (match?.[1] ?? clean).trim() || 'Documento sin título';
+  let next = match?.[2] ? Number(match[2]) + 1 : match ? 2 : 1;
+  const titles = new Set(existingTitles);
+  for (; next < 10_000; next += 1) {
+    const suffix = next === 1 ? ' (copia)' : ` (copia ${next})`;
+    const maxBase = Math.max(1, 240 - suffix.length);
+    const candidate = `${base.slice(0, maxBase)}${suffix}`;
+    if (!titles.has(candidate)) return candidate;
+  }
+  return `${base.slice(0, 200)} (copia ${Date.now()})`.slice(0, 240);
+}
 
 export async function documentRoutes(app: FastifyInstance): Promise<void> {
   /** Lista documentos propios y compartidos. */
@@ -482,11 +499,21 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
       )
       .limit(1);
 
+    // Un memo anulado no admite ninguna edición, ni siquiera de emergencia.
+    const emergencyAvailable = document.status !== 'cancelled';
+    // Una ventana caducada sigue devolviéndose para poder terminarla, pero no
+    // cuenta como activa ni impide volver a autorizar desde la app.
+    const emergencyActive = Boolean(
+      emergencyAvailable &&
+        openEmergencyEdit &&
+        openEmergencyEdit.expiresAt.getTime() > Date.now(),
+    );
     const canEmergencyEdit =
+      emergencyAvailable &&
       user.role === 'admin' &&
       Boolean(document.lockedAt || document.status === 'sent') &&
       Boolean(lastSentMessage && lastSentMessage.approvedById === user.sub) &&
-      !openEmergencyEdit;
+      !emergencyActive;
 
     const numberingPreview = document.docNumber
       ? null
@@ -567,7 +594,7 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
       exportAccess,
       canEmergencyEdit,
       emergencyEdit:
-        openEmergencyEdit && openEmergencyEdit.requestedBy === user.sub
+        emergencyAvailable && openEmergencyEdit && openEmergencyEdit.requestedBy === user.sub
           ? {
               id: openEmergencyEdit.id,
               reason: openEmergencyEdit.reason,
@@ -1025,6 +1052,134 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
     });
 
     return { ok: true, releasedDocNumber };
+  });
+
+  /**
+   * Duplica un documento accesible en un borrador propio.
+   *
+   * Copia contenido, datos, cabecera, pie y diseño; nunca número, firmas,
+   * mensajes ni comparticiones. La plantilla se conserva solo si el usuario
+   * puede usarla y sigue activa; si no, la copia queda suelta.
+   */
+  app.post('/:id/duplicate', async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const { document } = await assertDocument(user.sub, id, 'viewer');
+
+    let template: typeof templates.$inferSelect | null = null;
+    if (document.templateId) {
+      try {
+        const access = await getTemplateAccess(user.sub, document.templateId, user.role);
+        if (access.template.isActive) template = access.template;
+      } catch (error) {
+        // Sin acceso (o plantilla eliminada): se duplica el contenido sin ella.
+        if (!(error instanceof AppError) || error.statusCode !== 404) throw error;
+      }
+    }
+
+    // El diseño se conserva aunque sea de otro propietario: los documentos
+    // mantienen el diseño con el que nacieron. Solo se descarta si ya no existe.
+    let designId = document.designId;
+    if (designId) {
+      const [design] = await db
+        .select({ id: designs.id })
+        .from(designs)
+        .where(and(eq(designs.id, designId), isNull(designs.deletedAt)))
+        .limit(1);
+      if (!design) designId = null;
+    }
+
+    const existingTitles = await db
+      .select({ title: documents.title })
+      .from(documents)
+      .where(and(eq(documents.ownerId, user.sub), isNull(documents.deletedAt)));
+
+    // El número oficial no se hereda: la copia recibirá el suyo al oficializarse.
+    const copyData: VariableValues = { ...(document.data ?? {}) };
+    delete copyData.numero;
+    delete copyData.numero_documento;
+
+    const created = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(documents)
+        .values({
+          ownerId: user.sub,
+          templateId: template?.id ?? null,
+          designId,
+          title: nextCopyTitle(
+            document.title,
+            existingTitles.map((existing) => existing.title),
+          ),
+          description: document.description,
+          docType: document.docType,
+          content: document.content,
+          data: copyData,
+          header: document.header,
+          footer: document.footer,
+          docNumber: null,
+        })
+        .returning();
+      if (!row) throw internal('DOCUMENT_DUPLICATE_FAILED', 'No se pudo duplicar el documento');
+
+      await tx.insert(documentVersions).values({
+        documentId: row.id,
+        version: row.version,
+        content: row.content,
+        data: row.data,
+        title: row.title,
+        header: row.header,
+        footer: row.footer,
+        kind: 'manual',
+        note: `Duplicado de «${document.title}»`,
+        createdBy: user.sub,
+      });
+      return row;
+    });
+
+    await logActivity(user.sub, 'document', created.id, 'created', {
+      duplicatedFrom: document.id,
+      templateId: created.templateId,
+    });
+
+    await publishDocumentEvent({
+      type: 'document.created',
+      documentId: created.id,
+      documentTitle: created.title,
+      actorId: user.sub,
+      actorName: user.name,
+      version: created.version,
+      updatedAt: created.updatedAt.toISOString(),
+      change: 'create',
+      status: created.status,
+    });
+
+    const [design] = created.designId
+      ? await db
+          .select({ tokens: designs.tokens, updatedAt: designs.updatedAt })
+          .from(designs)
+          .where(and(eq(designs.id, created.designId), isNull(designs.deletedAt)))
+          .limit(1)
+      : [];
+    const numberingPreview = template
+      ? await previewDocumentNumber({
+          docType: created.docType,
+          template: templateNumberingFrom(template),
+        })
+      : null;
+    const templateDropped = Boolean(document.templateId && !template);
+
+    return reply.status(201).send({
+      document: toSummary(
+        created,
+        user.name,
+        'owner',
+        design?.tokens ?? null,
+        design?.updatedAt ?? null,
+        (template?.schema ?? []) as VariableDef[],
+        numberingPreview,
+      ),
+      templateDropped,
+    });
   });
 
   /** Historial de versiones. */

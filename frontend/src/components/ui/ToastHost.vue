@@ -14,7 +14,12 @@ const styles = {
 </script>
 
 <template>
-  <div class="pointer-events-none fixed inset-x-0 bottom-0 z-[150] flex flex-col items-center gap-2 p-4 sm:items-end sm:p-6">
+  <div
+    class="pointer-events-none fixed inset-x-0 bottom-0 z-[150] flex flex-col items-center gap-2 p-4 sm:items-end sm:p-6"
+    role="status"
+    aria-live="polite"
+    aria-atomic="false"
+  >
     <TransitionGroup
       enter-active-class="transition duration-200 ease-out"
       enter-from-class="translate-y-2 opacity-0"

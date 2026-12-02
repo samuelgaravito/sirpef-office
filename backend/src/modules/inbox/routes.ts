@@ -28,6 +28,7 @@ import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
 import { previewDocumentNumber } from '../../lib/counter.js';
 import { AppError, badRequest, conflict, forbidden, internal, notFound } from '../../lib/errors.js';
 import { saveVersion } from '../../lib/versions.js';
+import { activeEmergencyEdit, currentApproverId } from '../documents/emergency.js';
 import { toSummary } from '../documents/routes.js';
 import { publishDocumentEvent, publishInboxEvent } from '../realtime/events.js';
 
@@ -525,6 +526,30 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       sessionId: user.sid,
     });
 
+    /**
+     * La edición de emergencia se autoriza en la app Firma. La bandeja debe
+     * reflejarla para ofrecer el botón que abre el editor. Una ventana
+     * caducada se devuelve igualmente para mostrar «vencida» y permitir
+     * reautorizar, pero no habilita la edición. Un memo anulado no admite
+     * ninguna edición.
+     */
+    const emergencyAvailable = docRow.doc.status !== 'cancelled';
+    const openEmergencyEdit =
+      user.role === 'admin' && emergencyAvailable
+        ? await activeEmergencyEdit(user.sub, message.documentId)
+        : null;
+    const emergencyActive = Boolean(
+      openEmergencyEdit && openEmergencyEdit.expiresAt.getTime() > Date.now(),
+    );
+    const approverId =
+      user.role === 'admin' ? await currentApproverId(message.documentId) : null;
+    const canEmergencyEdit =
+      emergencyAvailable &&
+      user.role === 'admin' &&
+      approverId === user.sub &&
+      Boolean(docRow.doc.lockedAt || docRow.doc.status === 'sent') &&
+      !emergencyActive;
+
     return {
       ...serializeMessage(
         row as MessageListRow,
@@ -550,6 +575,14 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       exportAccess,
       canApprove,
       canAnnul,
+      canEmergencyEdit,
+      emergencyEdit: openEmergencyEdit
+        ? {
+            id: openEmergencyEdit.id,
+            reason: openEmergencyEdit.reason,
+            expiresAt: openEmergencyEdit.expiresAt.toISOString(),
+          }
+        : null,
       isRecipient,
       isSender,
       readAt: row.readAt?.toISOString() ?? null,

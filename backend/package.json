@@ -71,7 +71,8 @@
     "token:reset": "tsx scripts/token-reset.ts",
     "token:rotate-key": "tsx scripts/token-rotate-key.ts",
     "token:reset-all": "tsx scripts/token-reset-all.ts",
-    "smoke:emergency-edit": "tsx scripts/emergency-edit-smoke.ts"
+    "smoke:emergency-edit": "tsx scripts/emergency-edit-smoke.ts",
+    "smoke:duplicate": "tsx scripts/duplicate-smoke.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.3",

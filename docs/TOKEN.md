@@ -294,11 +294,18 @@ La app Token también es el segundo factor para que el **aprobador vigente**
 reabra un documento aprobado:
 
 - solo el `approvedById` del último mensaje `sent`;
-- motivo obligatorio;
-- confirmación del número del documento;
+- motivo obligatorio (mínimo 10 caracteres);
 - código TOTP de 6 dígitos;
+- ventana de 30 minutos;
 - sin contraseña como respaldo;
-- si no tiene Token, la web indica que debe configurarlo.
+- si no tiene Token, la app indica que debe configurarlo.
+
+Autorizada la ventana desde la app Firma, la web la refleja **sin recargar**:
+la bandeja y el editor muestran el aviso y el botón **«Editar de emergencia»**
+mientras siga vigente. Al caducar, el botón desaparece y el editor vuelve a
+bloquearse; los cambios que ya estaban en el editor se conservan para poder
+guardarlos tras reautorizar (si aún no había habido ningún guardado) o
+terminar/cancelar la ventana.
 
 El backend valida el código, consume el paso TOTP y registra `reauth_method` y
 `totp_step` en `document_emergency_edits`.

@@ -198,46 +198,49 @@ onBeforeUnmount(() => {
       <span class="text-[12.5px] font-medium text-ink">Vista del documento</span>
       <span v-if="pageCount" class="text-[11px] text-ink-subtle">{{ pagesLabel }}</span>
 
-      <div class="ml-auto flex items-center gap-1">
-        <button
-          type="button"
-          class="grid size-7 place-items-center rounded-md border border-hairline bg-surface text-ink-muted transition-colors hover:bg-surface-hover disabled:opacity-40"
-          aria-label="Reducir zoom"
-          :disabled="zoom <= 0.5"
-          @click="zoomOut"
-        >
-          <Minus class="size-3.5" />
-        </button>
-        <span class="w-10 text-center text-[11px] font-medium text-ink-muted">
-          {{ Math.round(scale * 100) }}%
-        </span>
-        <button
-          type="button"
-          class="grid size-7 place-items-center rounded-md border border-hairline bg-surface text-ink-muted transition-colors hover:bg-surface-hover disabled:opacity-40"
-          aria-label="Aumentar zoom"
-          :disabled="zoom >= 2"
-          @click="zoomIn"
-        >
-          <Plus class="size-3.5" />
-        </button>
-        <button
-          type="button"
-          class="ml-1 flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-hover"
-          @click="fit"
-        >
-          <Scan class="size-3" />
-          Ajustar
-        </button>
-        <button
-          v-if="expandable"
-          type="button"
-          class="ml-1 flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-hover"
-          title="Pantalla completa"
-          @click="emit('expand')"
-        >
-          <Maximize2 class="size-3" />
-          <span class="hidden sm:inline">Pantalla completa</span>
-        </button>
+      <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <slot name="actions" />
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="grid size-7 place-items-center rounded-md border border-hairline bg-surface text-ink-muted transition-colors hover:bg-surface-hover disabled:opacity-40"
+            aria-label="Reducir zoom"
+            :disabled="zoom <= 0.5"
+            @click="zoomOut"
+          >
+            <Minus class="size-3.5" />
+          </button>
+          <span class="w-10 text-center text-[11px] font-medium text-ink-muted">
+            {{ Math.round(scale * 100) }}%
+          </span>
+          <button
+            type="button"
+            class="grid size-7 place-items-center rounded-md border border-hairline bg-surface text-ink-muted transition-colors hover:bg-surface-hover disabled:opacity-40"
+            aria-label="Aumentar zoom"
+            :disabled="zoom >= 2"
+            @click="zoomIn"
+          >
+            <Plus class="size-3.5" />
+          </button>
+          <button
+            type="button"
+            class="ml-1 flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-hover"
+            @click="fit"
+          >
+            <Scan class="size-3" />
+            Ajustar
+          </button>
+          <button
+            v-if="expandable"
+            type="button"
+            class="ml-1 flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-hover"
+            title="Pantalla completa"
+            @click="emit('expand')"
+          >
+            <Maximize2 class="size-3" />
+            <span class="hidden sm:inline">Pantalla completa</span>
+          </button>
+        </div>
       </div>
     </div>
 
