@@ -17,6 +17,8 @@ const API = process.env.SD_API ?? 'http://localhost:3101/api';
 const SHOTS = '/tmp/sirpefoffice-shots-chrome';
 const CHROME = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
 const IMAGE = '/tmp/sirpefoffice-test-image.png';
+/** Franja que la hoja reserva al pie para la firma (5 mm). */
+const SIGNATURE_STRIP_PX = (5 * 96) / 2.54;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -303,8 +305,9 @@ async function main() {
       assert(readingPreview.footer, 'El pie no se muestra en el documento sin abrir el modo de edición');
       assert(readingPreview.bars === 0, 'La barra de edición no debería verse antes de abrirla');
       assert(
-        Math.abs(readingPreview.bottomGap ?? 99) <= 2,
-        `El pie no está pegado al final de la hoja (${readingPreview.bottomGap}px)`,
+        (readingPreview.bottomGap ?? 99) >= 0 &&
+          (readingPreview.bottomGap ?? 99) <= SIGNATURE_STRIP_PX + 2,
+        `El pie invade la franja de firma (${readingPreview.bottomGap}px)`,
       );
       assert(
         (readingPreview.extraHeight ?? 99) <= 2,
@@ -537,8 +540,9 @@ async function main() {
     assert(templateReading.footer, 'El pie no se muestra en la plantilla sin abrir el modo de edición');
     assert(templateReading.bars === 0, 'La barra de edición de la plantilla debería estar oculta');
     assert(
-      Math.abs(templateReading.bottomGap ?? 99) <= 2,
-      `El pie de la plantilla no está pegado al final (${templateReading.bottomGap}px)`,
+      (templateReading.bottomGap ?? 99) >= 0 &&
+        (templateReading.bottomGap ?? 99) <= SIGNATURE_STRIP_PX + 2,
+      `El pie de la plantilla invade la franja de firma (${templateReading.bottomGap}px)`,
     );
     assert(
       (templateReading.extraHeight ?? 99) <= 2,

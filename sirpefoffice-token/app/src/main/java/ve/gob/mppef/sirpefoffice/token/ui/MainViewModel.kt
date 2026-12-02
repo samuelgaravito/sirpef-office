@@ -14,21 +14,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import retrofit2.HttpException
-import ve.gob.mppef.sirpefoffice.token.BuildConfig
 import ve.gob.mppef.sirpefoffice.token.data.ApiFactory
 import ve.gob.mppef.sirpefoffice.token.data.AppContainer
-import ve.gob.mppef.sirpefoffice.token.data.LocalLoginRequest
-import ve.gob.mppef.sirpefoffice.token.data.MobileSvaRequest
 import ve.gob.mppef.sirpefoffice.token.data.PairRequest
 import ve.gob.mppef.sirpefoffice.token.data.PublicUser
 import ve.gob.mppef.sirpefoffice.token.data.RefreshRequest
 import ve.gob.mppef.sirpefoffice.token.data.ResetRequest
-import ve.gob.mppef.sirpefoffice.token.data.SvaLoginRequest
 import ve.gob.mppef.sirpefoffice.token.data.StoredSession
 import ve.gob.mppef.sirpefoffice.token.data.TokenKeyInvalidatedException
 import ve.gob.mppef.sirpefoffice.token.data.TokenMaterial
@@ -40,13 +32,9 @@ import java.time.Instant
 
 enum class Screen { LOGIN, LINK, TOKEN, PROFILE }
 
-/** La pantalla LOGIN puede pedir credenciales o un código de vinculación. */
-enum class LoginRoute { SESSION, PAIR }
-
 data class UiState(
     val initialized: Boolean = false,
     val screen: Screen = Screen.LOGIN,
-    val loginRoute: LoginRoute = LoginRoute.SESSION,
     val session: StoredSession? = null,
     val status: TokenStatus? = null,
     val material: TokenMaterial? = null,
@@ -124,9 +112,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         if (container.secretStore.hasSecret()) Screen.TOKEN else Screen.LOGIN
 
     /**
-     * Reset y desvincular exigen una sesión reciente. Si el servidor la
-     * rechaza, se vuelve al login sin tocar el secreto: el código sigue
-     * funcionando aunque la operación sensible necesite credenciales.
+     * Si el servidor rechaza una operación sensible, se vuelve a la pantalla
+     * de vinculación sin tocar el secreto: el código sigue funcionando.
      */
     private fun handleTokenSessionExpired(error: Exception): Boolean {
         val http = error as? HttpException ?: return false
@@ -137,97 +124,19 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 loading = false,
                 session = null,
                 screen = Screen.LOGIN,
-                loginRoute = LoginRoute.SESSION,
-                error = "Vuelve a iniciar sesión para restablecer o desvincular el Token. El código sigue funcionando.",
+                error = "Vuelve a vincular el Token para restablecerlo o desvincularlo. El código sigue funcionando.",
             )
         }
         return true
-    }
-
-    fun showLogin() {
-        _state.update {
-            it.copy(
-                screen = Screen.LOGIN,
-                loginRoute = LoginRoute.SESSION,
-                error = null,
-                info = null,
-            )
-        }
     }
 
     fun showPairing() {
         _state.update {
             it.copy(
                 screen = Screen.LOGIN,
-                loginRoute = LoginRoute.PAIR,
                 error = null,
                 info = null,
             )
-        }
-    }
-
-    fun login(cedula: String, password: String) {
-        if (cedula.isBlank() || password.isBlank()) {
-            _state.update { it.copy(error = "Escribe tu cédula y tu contraseña.") }
-            return
-        }
-        if (_state.value.loading) return
-
-        _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            try {
-                val sva = container.svaApi.loginMobile(
-                    SvaLoginRequest(userCedula = cedula.trim(), password = password),
-                )
-                val svaToken = extractSvaToken(sva.token)
-                    ?: throw IllegalStateException(
-                        sva.message ?: sva.msg ?: "SVA no devolvió una sesión válida.",
-                    )
-                val session = container.sirpefApi.exchange(MobileSvaRequest(svaToken))
-                container.sessionStore.save(session)
-                _state.update {
-                    it.copy(
-                        session = session,
-                        loading = false,
-                        loginRoute = LoginRoute.SESSION,
-                        error = null,
-                    )
-                }
-                loadStatus(showErrors = true)
-            } catch (error: Exception) {
-                _state.update { it.copy(loading = false, error = error.toUserMessage()) }
-            }
-        }
-    }
-
-    /** Acceso local solo en builds de depuración, para probar sin SVA. */
-    fun loginLocal(email: String, password: String) {
-        if (!BuildConfig.DEBUG) return
-        if (email.isBlank() || password.isBlank()) {
-            _state.update { it.copy(error = "Escribe el correo y la contraseña local.") }
-            return
-        }
-        if (_state.value.loading) return
-
-        _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            try {
-                val session = container.sirpefApi.localLogin(
-                    LocalLoginRequest(email = email.trim(), password = password),
-                )
-                container.sessionStore.save(session)
-                _state.update {
-                    it.copy(
-                        session = session,
-                        loading = false,
-                        loginRoute = LoginRoute.SESSION,
-                        error = null,
-                    )
-                }
-                loadStatus(showErrors = true)
-            } catch (error: Exception) {
-                _state.update { it.copy(loading = false, error = error.toUserMessage()) }
-            }
         }
     }
 
@@ -388,7 +297,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         material = material,
                         status = status,
                         screen = Screen.TOKEN,
-                        loginRoute = LoginRoute.SESSION,
                         info = "Teléfono vinculado. El código ya está disponible.",
                         error = null,
                     )
@@ -477,7 +385,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         material = material,
                         status = status,
                         screen = Screen.TOKEN,
-                        loginRoute = LoginRoute.SESSION,
                         info = "Teléfono vinculado. El código ya está disponible.",
                         error = null,
                     )
@@ -697,7 +604,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 initialized = true,
                 session = null,
                 screen = if (hasSecret) Screen.TOKEN else Screen.LOGIN,
-                loginRoute = LoginRoute.SESSION,
                 material = null,
                 code = null,
                 status = null,
@@ -729,19 +635,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             ApiFactory.json.decodeFromString<ve.gob.mppef.sirpefoffice.token.data.ApiErrorBody>(raw)
         } catch (_: Exception) {
             null
-        }
-    }
-
-    private fun extractSvaToken(element: JsonElement?): String? {
-        return when (element) {
-            null -> null
-            is JsonPrimitive -> element.contentOrNull
-            is JsonObject -> {
-                element["token"]?.let { return extractSvaToken(it) }
-                (element["data"] as? JsonObject)?.get("token")?.let { return extractSvaToken(it) }
-                null
-            }
-            else -> null
         }
     }
 

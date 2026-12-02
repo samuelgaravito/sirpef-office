@@ -371,8 +371,8 @@ llama a `POST /api/auth/mobile/local`. Ese endpoint está deshabilitado cuando
   ```bash
   adb pair <ip-del-telefono>:<puerto-de-vinculacion>
   adb connect <ip-del-telefono>:<puerto-de-adb>
-  adb install -r apk/desarrollo/wifi/SirpefOffice-Firma-0.3.0-dev-wifi.apk
-  adb install -r apk/desarrollo/wifi/SirpefOffice-Token-0.3.0-dev-wifi.apk
+  adb install -r apk/desarrollo/wifi/SirpefOffice-Firma-0.3.1-dev-wifi.apk
+  adb install -r apk/desarrollo/wifi/SirpefOffice-Token-0.3.1-dev-wifi.apk
   ```
 
 - O sirve la carpeta para descargarlas desde el teléfono. El 8080 y el 8090
@@ -463,8 +463,8 @@ reemplazarla:
 | --- | --- | --- |
 | Paquete | `ve.gob.mppef.sirpefoffice.firma` | `ve.gob.mppef.sirpefoffice.firma.dev` |
 | Nombre | SirpefOffice Firma | SirpefOffice Firma Dev |
-| Versión | `0.3.0` | `0.3.0-dev` |
-| API | `https://sirpefoffice.mppef.gob.ve/api/` | `http://10.0.2.2:3101/api/` |
+| Versión | `0.3.1` | `0.3.1-dev` |
+| API | `http://sirpefoffice.mppef.gob.ve:8090/api/` | `http://10.0.2.2:3101/api/` |
 | Firma | keystore de producción | clave debug |
 | Rama | `main` | `develop` |
 
@@ -555,18 +555,28 @@ el entorno es otro, se sobrescriben:
   -PsirpefBaseUrl=https://sirpefoffice.ejemplo.gob.ve/api/
 ```
 
+Mientras el servidor de producción no tenga TLS, se puede compilar un release
+temporal por HTTP con `-PallowHttpRelease=true`:
+
+```bash
+./gradlew :app:assembleRelease \
+  -PsvaBaseUrl=http://bfesirpef.mppef.gob.ve/ \
+  -PsirpefBaseUrl=http://10.90.20.21:3101/api/ \
+  -PallowHttpRelease=true
+```
+
 El build falla a propósito si falta `keystore.properties` o si una URL de
-release no empieza por `https://`.
+release no empieza por `https://` (salvo con `-PallowHttpRelease=true`).
 
 La versión se lee de `mobile/version.properties`:
 
 ```properties
-VERSION_CODE=3
-VERSION_NAME=0.3.0
+VERSION_CODE=4
+VERSION_NAME=0.3.1
 ```
 
 Súbela en cada entrega. También se puede pasar al compilar con
-`-PversionCode=3 -PversionName=0.3.0`.
+`-PversionCode=4 -PversionName=0.3.1`.
 
 ### Migración única desde un APK debug
 

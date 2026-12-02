@@ -86,11 +86,16 @@ export async function findActiveSession(
 
 /** Comprueba inactividad y tope absoluto antes de aceptar una petición. */
 export function assertSessionUsable(row: RefreshTokenRow): void {
+  const kind = normalizeClientKind(row.clientKind);
+  // La sesión de Token no vence por tiempo: solo al desvincular, revocar o
+  // desactivar la cuenta. El secreto TOTP vive cifrado en el teléfono y el
+  // código debe seguir funcionando aunque la app pase días sin abrirse.
+  if (kind === 'token') return;
+
   const now = Date.now();
   if (row.expiresAt.getTime() <= now) {
     throw sessionEnded('SESSION_EXPIRED');
   }
-  const kind = normalizeClientKind(row.clientKind);
   const idleMs = idleMsForKind(kind);
   if (idleMs > 0 && now - row.lastActivityAt.getTime() > idleMs) {
     throw sessionEnded('SESSION_IDLE');

@@ -571,6 +571,14 @@ Genera un documento completo y autocontenido:
   igual en la vista previa, las miniaturas, el HTML descargado y el PDF. En DOCX
   se traduce a una `TextWatermark` nativa de Word en la cabecera.
 
+La paginación (`backend/src/lib/paginate.ts`) mide con Chrome el alto **real** de
+`.doc-body`: fija la hoja al alto físico y lee la fila `1fr`, así descuenta cabecera,
+pie y la franja de 5 mm reservada para la firma. Una tabla más alta que el cuerpo se
+parte por filas (`tableRow`) en trozos que caben en la hoja, repitiendo la fila de
+cabecera y sin cortar dentro de un `rowspan`; el editor sigue mostrando la tabla
+completa (con aviso), pero la vista previa, el HTML, el PDF y el DOCX reciben los
+trozos ya paginados. Los párrafos y las imágenes siguen siendo indivisibles.
+
 ### 6.3 PDF
 
 `backend/src/export/pdf.ts`:
@@ -1425,10 +1433,10 @@ Prioridad alta:
    texto y el panel lateral.
 2. **Control de cambios**: marcas `insert`/`delete` con autor y fecha, aceptar/rechazar y
    diff contra la versión base.
-3. **Fragmentación fina de bloques largos**: editor, HTML, impresión, PDF y DOCX ya
-   comparten el modelo de hojas por bloques (párrafos, tablas e imágenes se mantienen
-   completos). Falta partir párrafos/tablas que superan una hoja para que el conteo
-   coincida exactamente en esos casos extremos.
+3. **Fragmentación fina de párrafos**: editor, HTML, impresión, PDF y DOCX ya comparten
+   el modelo de hojas por bloques y las tablas más altas que una hoja se parten por filas
+   con la cabecera repetida. Falta partir párrafos e imágenes que superan una hoja para
+   que el conteo coincida exactamente en esos casos extremos.
 4. **Pruebas automatizadas de API**: hoy la verificación es manual + humo de UI.
 
 Prioridad media:

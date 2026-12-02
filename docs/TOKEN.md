@@ -31,10 +31,10 @@ la app de firma.
 
 La sesión de la app Token **no interviene en la generación del código**: el
 secreto vive cifrado en el teléfono y el TOTP se calcula sin conexión. La
-sesión solo sirve para consultar el estado y desvincular, así que no caduca por
-inactividad ni exige reautenticación diaria. Esto evita el bloqueo circular en
-el que la app Token se quedaba sin sesión y la app Firma se quedaba sin el
-código necesario para entrar.
+sesión solo sirve para consultar el estado y desvincular, y **no vence por
+tiempo**: solo termina al desvincular, revocar la sesión o desactivar la
+cuenta. La app Token no pide SVA ni contraseña; se vincula con el código que
+genera la app Firma.
 
 ## Parámetros TOTP
 
@@ -121,11 +121,10 @@ desafío sin esa marca.
   secreto.
 - Solo hay un teléfono Token activo por usuario. Vincular otro rota el secreto
   e invalida el anterior.
-- El acceso con contraseña dentro de la app Token solo permite consultar el
-  estado; `reset` y `unpair` siguen exigiendo el `deviceId` del teléfono Token
-  vinculado y una sesión iniciada en las últimas `MOBILE_REAUTH_HOURS` horas
-  (24 por defecto). La sesión de Token no caduca para consultar ni para generar
-  códigos, pero sí para operaciones sensibles.
+- La app Token **no pide SVA ni contraseña**: solo el código de vinculación que
+  genera la app Firma. Su sesión no vence por tiempo, inactividad ni tope
+  absoluto: solo termina al desvincular, revocar la sesión o desactivar la
+  cuenta. `reset` y `unpair` exigen el `deviceId` del teléfono vinculado.
 - El teléfono Token descifra el secreto con una clave AES del Keystore que exige
   biometría fuerte o credencial del dispositivo. Al pasar a segundo plano se
   borra de memoria.

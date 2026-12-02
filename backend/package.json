@@ -55,6 +55,7 @@
     "setup": "npm run db:up && npm run db:migrate && npm run db:seed",
     "smoke:variables": "tsx scripts/variable-spacing-smoke.ts",
     "smoke:table-width": "tsx scripts/table-width-smoke.ts",
+    "smoke:table-split": "tsx scripts/table-split-smoke.ts",
     "smoke:dates": "tsx scripts/documents-dates-smoke.ts",
     "smoke:ai-draft": "tsx scripts/ai-draft-smoke.ts",
     "smoke:ai-inline": "tsx scripts/ai-inline-smoke.ts",

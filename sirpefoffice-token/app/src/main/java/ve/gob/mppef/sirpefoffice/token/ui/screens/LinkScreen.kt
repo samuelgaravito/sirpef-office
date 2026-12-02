@@ -66,7 +66,6 @@ fun LinkScreen(
     onConfirmReplace: () -> Unit,
     onCancelReplace: () -> Unit,
     onLogout: () -> Unit,
-    onLoginMode: () -> Unit,
 ) {
     var code by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableStateOf("pairing") }
@@ -220,18 +219,11 @@ fun LinkScreen(
 
                     if (state.user == null) {
                         Spacer(Modifier.height(8.dp))
-                        TextButton(
-                            onClick = onLoginMode,
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !state.pairing,
-                        ) {
-                            Text(
-                                "Iniciar sesión para consultar el estado",
-                                color = Indigo,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        Text(
+                            "Inicia el proceso desde SirpefOffice Firma para obtener un código de vinculación.",
+                            color = Slate,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }

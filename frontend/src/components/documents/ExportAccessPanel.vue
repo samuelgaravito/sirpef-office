@@ -40,6 +40,7 @@ const unlockedUntil = ref<string | null>(props.access.unlockedUntil);
 let pollTimer: number | undefined;
 let clockTimer: number | undefined;
 let unsubscribe: (() => void) | undefined;
+let lastGrantCheck = 0;
 
 const qrRemaining = computed(() => {
   if (!qr.value) return 0;
@@ -76,6 +77,7 @@ function apply(next: ExportAccess): void {
   unlockedUntil.value = next.unlockedUntil;
   emit('access-change', next);
   if (next.unlocked) {
+    lastGrantCheck = 0;
     qr.value = null;
     stopPolling();
   }
@@ -150,9 +152,13 @@ onMounted(() => {
     }
     if (unlocked.value && unlockedUntil.value) {
       if (new Date(unlockedUntil.value).getTime() <= now.value) {
-        unlocked.value = false;
-        unlockedUntil.value = null;
-        void refresh();
+        // No ocultes los formatos por el reloj del navegador: el servidor es
+        // la única fuente de verdad. Pregunta como máximo cada 5 s para no
+        // desmontar el desplegable de formatos ni perder el clic.
+        if (now.value - lastGrantCheck >= 5000) {
+          lastGrantCheck = now.value;
+          void refresh();
+        }
       }
     }
   }, 1000);
