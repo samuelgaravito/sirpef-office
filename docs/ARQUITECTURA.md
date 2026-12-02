@@ -1235,6 +1235,7 @@ Base: `/api`. Autenticación: `Authorization: Bearer <accessToken>` salvo en log
 | `GET` | `/documents/:id/versions/:version` | Contenido de una versión. |
 | `GET` | `/documents/:id/versions/:version/html?embed=1` | HTML de una versión; `embed=1` lo prepara para miniaturas. |
 | `POST` | `/documents/:id/restore/:version` | Restaura (crea versión `restore`). |
+| `POST` | `/documents/:id/duplicate` | Duplica el documento accesible como borrador propio (sin número, firmas, mensajes ni comparticiones). |
 | `POST/DELETE` | `/documents/:id/shares[/:userId]` | Compartir / revocar. |
 | `GET` | `/documents/:id/activity` | Actividad. |
 | `GET` | `/documents/:id/html?embed=1` | Documento renderizado con datos; `embed=1` lo prepara para miniaturas (cualquier lector). |
@@ -1364,7 +1365,8 @@ SVA /auth/login/mobile → /api/auth/mobile/sva
 Solo el administrador que aprobó la versión vigente puede reabrir un documento
 bloqueado. La autorización se solicita desde la **app móvil de firma** con el
 código de SirpefOffice Token y un motivo; la web detecta la autorización y
-habilita el editor durante 30 minutos. Al primer cambio:
+muestra el botón **«Editar de emergencia»** en la bandeja y el editor habilitado
+durante 30 minutos. Al primer cambio:
 
 - `documents.status` pasa a `in_review` y se limpia el sello;
 - `document_signatures` y `signature_certificates` anteriores quedan

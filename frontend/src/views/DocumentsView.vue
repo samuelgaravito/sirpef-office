@@ -39,6 +39,8 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = 12;
 const loading = ref(true);
+/** Documento que se está duplicando, para bloquear dobles clics. */
+const duplicating = ref<string | null>(null);
 
 const search = ref('');
 const scope = ref<'all' | 'mine' | 'shared'>('all');
@@ -224,9 +226,34 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-function duplicate(document: DocumentSummary): void {
-  void document;
-  toast.info('Abre el documento y usa «Guardar como plantilla» para reutilizarlo.');
+async function duplicate(document: DocumentSummary): Promise<void> {
+  if (duplicating.value) {
+    if (duplicating.value !== document.id) {
+      toast.info('Espera a que termine la duplicación en curso.');
+    }
+    return;
+  }
+  duplicating.value = document.id;
+  try {
+    const response = await api.post<{
+      document: DocumentSummary;
+      templateDropped?: boolean;
+    }>(`/documents/${document.id}/duplicate`);
+    const message = `Documento duplicado como borrador: «${response.document.title}»`;
+    if (response.templateDropped) {
+      toast.warning(
+        `${message} La plantilla original no está disponible o está inactiva: la copia quedó sin numeración automática.`,
+      );
+    } else {
+      toast.success(message);
+    }
+    // La lista se actualiza al volver; el evento document.created también avisa.
+    openDocument(response.document.id);
+  } catch (error) {
+    toast.failure(error, 'No se pudo duplicar el documento');
+  } finally {
+    duplicating.value = null;
+  }
 }
 
 async function restore(document: DocumentSummary): Promise<void> {
@@ -489,6 +516,8 @@ onBeforeUnmount(() => {
           :key="document.id"
           :document="document"
           :trashed="view === 'trash'"
+          :duplicating="duplicating === document.id"
+          :duplicate-disabled="duplicating !== null"
           show-owner
           @open="openDocument"
           @delete="deleting = $event"

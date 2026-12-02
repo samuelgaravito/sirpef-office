@@ -22,6 +22,7 @@ import {
   PanelTop,
   Pencil,
   Printer,
+  RefreshCw,
   Save,
   Search,
   Send,
@@ -445,42 +446,113 @@ interface EmergencyEditState {
 const canEmergencyEdit = ref(false);
 const emergencyEdit = ref<EmergencyEditState | null>(null);
 const emergencyClosing = ref(false);
+const emergencyChecking = ref(false);
+const emergencyDiscardOpen = ref(false);
+/** Reloj local para que el bloqueo ocurra en cuanto vence la ventana. */
+const emergencyNow = ref(Date.now());
 let emergencyPoll: number | undefined;
+let emergencyExpiryTimer: number | undefined;
 let emergencyPollBusy = false;
 
+/** Una ventana caducada no habilita la edición aunque siga abierta. */
+function emergencyIsActive(edit: EmergencyEditState | null): boolean {
+  return Boolean(edit && new Date(edit.expiresAt).getTime() > Date.now());
+}
+
+const emergencyActive = computed(() =>
+  Boolean(
+    emergencyEdit.value &&
+      new Date(emergencyEdit.value.expiresAt).getTime() > emergencyNow.value,
+  ),
+);
+
 /**
- * La edición de emergencia se autoriza en la app Firma. Mientras el documento
- * siga bloqueado, se consulta el detalle para habilitar el editor en cuanto
- * llegue la autorización.
+ * Programa el bloqueo exacto al vencer la ventana. El sondeo de 15 s sirve
+ * para detectar renovaciones, pero no debe ser lo que desbloquee el editor.
  */
-async function refreshEmergencyAuthorization(): Promise<void> {
+function syncEmergencyExpiryTimer(): void {
+  if (emergencyExpiryTimer !== undefined) {
+    window.clearTimeout(emergencyExpiryTimer);
+    emergencyExpiryTimer = undefined;
+  }
+  const edit = emergencyEdit.value;
+  if (!edit) return;
+  const remaining = new Date(edit.expiresAt).getTime() - Date.now();
+  if (remaining <= 0) return;
+  emergencyExpiryTimer = window.setTimeout(() => {
+    emergencyExpiryTimer = undefined;
+    emergencyNow.value = Date.now();
+    if (emergencyActive.value) return;
+    locked.value = true;
+    editor.value?.setEditable(false, false);
+    headerEditor.value?.setEditable(false, false);
+    footerEditor.value?.setEditable(false, false);
+    toast.warning(
+      'La ventana de edición de emergencia venció. Autoriza otra desde la app Firma o termina con la última versión guardada.',
+    );
+    syncEmergencyPolling();
+  }, remaining + 500);
+}
+
+/** Aplica el estado de emergencia del detalle y devuelve si la ventana está activa. */
+function applyEmergencyState(response: DocumentDetailResponse): boolean {
+  emergencyEdit.value = response.emergencyEdit ?? null;
+  canEmergencyEdit.value = response.canEmergencyEdit;
+  emergencyNow.value = Date.now();
+  syncEmergencyExpiryTimer();
+  return emergencyIsActive(emergencyEdit.value);
+}
+
+/**
+ * La edición de emergencia se autoriza en la app Firma. Se consulta el detalle
+ * mientras el documento siga bloqueado (para habilitar el editor en cuanto
+ * llegue la autorización) y mientras la ventana siga abierta (para detectar
+ * que caducó y volver a bloquear).
+ */
+async function refreshEmergencyAuthorization(manual = false): Promise<void> {
   const id = documentId.value;
-  if (!id || remoteDeleted.value || emergencyPollBusy) return;
+  if (!id || remoteDeleted.value) return;
+  if (emergencyPollBusy) {
+    if (manual) emergencyChecking.value = true;
+    return;
+  }
   emergencyPollBusy = true;
+  emergencyChecking.value = manual;
   try {
     const response = await api.get<DocumentDetailResponse>(`/documents/${id}`);
-    const active = response.emergencyEdit ?? null;
-    if (active && !emergencyEdit.value) {
-      emergencyEdit.value = active;
-      canEmergencyEdit.value = false;
-      locked.value = false;
-      editor.value?.setEditable(true, false);
+    const hadEmergency = Boolean(emergencyEdit.value);
+    const wasActive = emergencyActive.value;
+    const active = applyEmergencyState(response);
+    status.value = response.document.status;
+    locked.value =
+      (Boolean(response.document.lockedAt) ||
+        response.document.status === 'sent' ||
+        response.document.status === 'cancelled' ||
+        Boolean(response.document.emergencyEditOpen)) &&
+      !active;
+    editor.value?.setEditable(canEdit.value, false);
+    headerEditor.value?.setEditable(canEdit.value && chromeOpen.value, false);
+    footerEditor.value?.setEditable(canEdit.value && chromeOpen.value, false);
+    if (active && !wasActive) {
       toast.success('Edición autorizada desde la app. Ya puedes editar.');
+    } else if (!active && wasActive && hadEmergency) {
+      toast.warning(
+        'La ventana de edición de emergencia terminó. Autoriza otra desde la app Firma si necesitas seguir corrigiendo.',
+      );
     }
   } catch {
     /* se reintenta en el siguiente ciclo */
   } finally {
     emergencyPollBusy = false;
+    emergencyChecking.value = false;
   }
 }
 
 function syncEmergencyPolling(): void {
   const should =
-    locked.value &&
-    !emergencyEdit.value &&
-    canEmergencyEdit.value &&
-    status.value === 'sent' &&
-    !remoteDeleted.value;
+    !remoteDeleted.value &&
+    ((locked.value && canEmergencyEdit.value && status.value === 'sent') ||
+      emergencyActive.value);
   if (should && emergencyPoll === undefined) {
     // El evento en tiempo real suele bastar; este sondeo es solo un respaldo.
     emergencyPoll = window.setInterval(() => void refreshEmergencyAuthorization(), 15000);
@@ -522,8 +594,8 @@ const pendingSenderLocked = computed(
 const canEdit = computed(
   () =>
     ((permission.value === 'owner' || permission.value === 'editor') ||
-      Boolean(emergencyEdit.value)) &&
-    (!locked.value || Boolean(emergencyEdit.value)) &&
+      emergencyActive.value) &&
+    (!locked.value || emergencyActive.value) &&
     !pendingSenderLocked.value,
 );
 
@@ -988,13 +1060,13 @@ async function load(): Promise<void> {
     status.value = response.document.status;
     permission.value = response.document.permission;
     version.value = response.document.version;
-    canEmergencyEdit.value = response.canEmergencyEdit;
-    emergencyEdit.value = response.emergencyEdit ?? null;
+    const active = applyEmergencyState(response);
     locked.value =
       (Boolean(response.document.lockedAt) ||
         response.document.status === 'sent' ||
-        response.document.status === 'cancelled') &&
-      !response.emergencyEdit;
+        response.document.status === 'cancelled' ||
+        Boolean(response.document.emergencyEditOpen)) &&
+      !active;
     canExport.value = response.canExport;
     exportAccess.value = response.exportAccess ?? null;
     pendingMessage.value = response.document.pendingMessage ?? null;
@@ -1297,7 +1369,15 @@ async function save(checkpoint = false, targetId: string | null = documentId.val
     const id = await materialize();
     return Boolean(id);
   }
-  if (!targetId || !canEdit.value) return false;
+  if (!targetId) return false;
+  if (!canEdit.value) {
+    if (dirty.value && emergencyEdit.value && !emergencyActive.value) {
+      toast.warning(
+        'La ventana de edición de emergencia venció: los cambios sin guardar no se pueden enviar. Autoriza otra desde la app Firma o termina con la última versión guardada.',
+      );
+    }
+    return false;
+  }
   if (remoteDeleted.value || remoteRevoked.value) {
     toast.warning('El documento ya no está disponible para guardar.');
     return false;
@@ -1350,6 +1430,25 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
     return true;
   } catch (error) {
     const apiError = error as { status?: number; code?: string; message?: string };
+    if (
+      apiError.code === 'EMERGENCY_EDIT_EXPIRED' ||
+      apiError.code === 'EMERGENCY_EDIT_REQUIRED'
+    ) {
+      // Los cambios siguen en el editor: al reautorizar se pueden guardar.
+      toast.warning(
+        apiError.message ??
+          'La ventana de edición de emergencia terminó. Autoriza otra desde la app Firma.',
+      );
+      await refreshEmergencyAuthorization();
+      return false;
+    }
+    if (apiError.code === 'EMERGENCY_EDIT_NOT_APPROVER') {
+      toast.failure(
+        error,
+        'Solo el administrador que aprobó este documento puede editarlo de emergencia.',
+      );
+      return false;
+    }
     if (apiError.code === 'DOCUMENT_LOCKED') {
       dirty.value = false;
       toast.warning(apiError.message ?? 'El documento fue aprobado y enviado; ahora es de solo lectura.');
@@ -1824,15 +1923,22 @@ async function sendAssistantMessage(instruction: string): Promise<void> {
 
 /* ── Edición de emergencia ─────────────────────────────────────────── */
 
-async function finishEmergencyEdit(): Promise<void> {
+async function finishEmergencyEdit(force = false): Promise<void> {
   const id = documentId.value;
   const edit = emergencyEdit.value;
   if (!id || !edit || emergencyClosing.value) return;
+  if (dirty.value && !emergencyActive.value && !force) {
+    emergencyDiscardOpen.value = true;
+    return;
+  }
   emergencyClosing.value = true;
   try {
     // El autoguardado puede estar en cola: la revisión debe incluir lo último.
-    if (dirty.value) await save(true, id);
-    if (dirty.value || conflict.value) return;
+    // Si la ventana venció, no se puede guardar: se termina con lo ya guardado.
+    if (dirty.value && emergencyActive.value) {
+      await save(true, id);
+      if (dirty.value || conflict.value) return;
+    }
     const response = await api.post<{ changed: boolean; messageId: string | null }>(
       `/documents/${id}/emergency-edit/${edit.id}/finish`,
       {},
@@ -2020,13 +2126,13 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   status.value = response.document.status;
   permission.value = response.document.permission;
   version.value = response.document.version;
-  canEmergencyEdit.value = response.canEmergencyEdit;
-  emergencyEdit.value = response.emergencyEdit ?? null;
+  const active = applyEmergencyState(response);
   locked.value =
     (Boolean(response.document.lockedAt) ||
       response.document.status === 'sent' ||
+      response.document.status === 'cancelled' ||
       Boolean(response.document.emergencyEditOpen)) &&
-    !response.emergencyEdit;
+    !active;
   canExport.value = response.canExport;
   pendingMessage.value = response.document.pendingMessage ?? null;
   lastRejection.value = response.document.lastRejection ?? null;
@@ -2089,7 +2195,14 @@ function handleLiveEvent(event: RealtimeMessage): void {
   const payload = event.payload;
   if (payload.documentId !== documentId.value) return;
   // El WebSocket devuelve también el guardado propio: no es un cambio remoto.
-  if (payload.actorId === auth.user?.id) return;
+  if (payload.actorId === auth.user?.id) {
+    // La autorización de emergencia la hace el mismo usuario desde la app
+    // Firma, así que hay que comprobar el detalle aunque el evento sea propio.
+    if (locked.value && canEmergencyEdit.value && !emergencyActive.value) {
+      void refreshEmergencyAuthorization();
+    }
+    return;
+  }
 
   if (event.type === 'document.deleted') {
     remoteDeleted.value = true;
@@ -2253,6 +2366,9 @@ onBeforeUnmount(() => {
   window.clearTimeout(saveTimer);
   window.clearTimeout(previewTimer);
   if (emergencyPoll !== undefined) window.clearInterval(emergencyPoll);
+  if (emergencyExpiryTimer !== undefined) window.clearTimeout(emergencyExpiryTimer);
+  emergencyPoll = undefined;
+  emergencyExpiryTimer = undefined;
   // Se vuelca el borrador pendiente: si no, se perdería lo escrito en los
   // últimos milisegundos antes de salir de la vista.
   flushLocalDraft();
@@ -2766,39 +2882,71 @@ onBeforeUnmount(() => {
     <div v-if="locked" class="flex flex-wrap items-center gap-2 border-b border-hairline bg-surface-hover px-4 py-2 text-[13.5px] text-ink-muted">
       <Lock class="size-4 shrink-0" />
       <span class="flex-1">
-        {{
-          status === 'rejected'
-            ? 'Documento rechazado. Es de solo lectura: ya no se puede editar.'
-            : 'Documento aprobado y enviado. Es de solo lectura: ya no se puede editar, borrar ni restaurar.'
-        }}
-        <template v-if="status !== 'rejected' && canEmergencyEdit">
-          Para reabrirlo, autoriza una edición de emergencia desde la app Firma con el código de Token.
+        <template v-if="emergencyEdit && !emergencyActive">
+          La ventana de edición de emergencia venció. Autoriza otra desde la app Firma para
+          seguir corrigiendo: tus cambios siguen aquí.
         </template>
-        <template v-else-if="status !== 'rejected'">
-          Si necesitas cambiarlo, pide a quien lo aprobó que lo devuelva para corrección.
+        <template v-else>
+          {{
+            status === 'rejected'
+              ? 'Documento rechazado. Es de solo lectura: ya no se puede editar.'
+              : 'Documento aprobado y enviado. Es de solo lectura: ya no se puede editar, borrar ni restaurar.'
+          }}
+          <template v-if="status !== 'rejected' && canEmergencyEdit">
+            En la <strong class="font-medium text-ink">app Firma</strong>: abre este documento →
+            <strong class="font-medium text-ink">Acciones del aprobador</strong> →
+            <strong class="font-medium text-ink">Edición de emergencia</strong> →
+            <strong class="font-medium text-ink">Autorizar con Token</strong>. Esta pantalla se
+            desbloqueará sola.
+          </template>
+          <template v-else-if="status !== 'rejected'">
+            Si necesitas cambiarlo, pide a quien lo aprobó que lo devuelva para corrección.
+          </template>
+          <template v-if="!canExport"> La exportación está reservada al administrador.</template>
+          <template v-else-if="exportAccess && !exportAccess.unlockable">
+            Un administrador debe desbloquear la exportación con la app Firma.
+          </template>
+          <template v-else> Para exportarlo, desbloquéalo con la app Firma.</template>
         </template>
-        <template v-if="!canExport"> La exportación está reservada al administrador.</template>
-        <template v-else-if="exportAccess && !exportAccess.unlockable">
-          Un administrador debe desbloquear la exportación con la app Firma.
-        </template>
-        <template v-else> Para exportarlo, desbloquéalo con la app Firma.</template>
       </span>
       <span class="chip">Solo lectura</span>
+      <button
+        v-if="status !== 'rejected' && canEmergencyEdit && !emergencyEdit"
+        type="button"
+        class="btn btn-outline btn-sm"
+        :disabled="emergencyChecking"
+        @click="refreshEmergencyAuthorization(true)"
+      >
+        <Loader2 v-if="emergencyChecking" class="size-3.5 animate-spin" />
+        <RefreshCw v-else class="size-3.5" />
+        {{ emergencyChecking ? 'Comprobando…' : 'Comprobar ahora' }}
+      </button>
     </div>
 
     <!-- Edición de emergencia activa -->
     <div
       v-if="emergencyEdit"
-      class="flex flex-wrap items-center gap-3 border-b border-danger/25 bg-danger-soft/60 px-4 py-2.5 text-[13px] text-danger"
+      :class="[
+        'flex flex-wrap items-center gap-3 border-b px-4 py-2.5 text-[13px]',
+        emergencyActive
+          ? 'border-danger/25 bg-danger-soft/60 text-danger'
+          : 'border-hairline bg-surface-hover text-ink-muted',
+      ]"
     >
       <TriangleAlert class="size-4 shrink-0" />
       <div class="min-w-0 flex-1">
         <p class="font-semibold">
-          EDICIÓN DE EMERGENCIA · {{ emergencyEdit.reason }}
+          {{ emergencyActive ? 'EDICIÓN DE EMERGENCIA' : 'EDICIÓN DE EMERGENCIA VENCIDA' }} ·
+          {{ emergencyEdit.reason }}
         </p>
-        <p class="mt-0.5 text-[12px]">
-          Todos los cambios quedan auditados. La firma anterior queda invalidada y deberá
-          reaprobarse. Ventana hasta {{ formatDateTime(emergencyEdit.expiresAt) }}.
+        <p v-if="emergencyActive" class="mt-0.5 text-[12px]">
+          Ya puedes editar el cuerpo, la cabecera y el pie. Todos los cambios quedan auditados; la
+          firma anterior queda invalidada y deberá reaprobarse. Ventana hasta
+          {{ formatDateTime(emergencyEdit.expiresAt) }}.
+        </p>
+        <p v-else class="mt-0.5 text-[12px]">
+          La autorización caducó y el documento volvió a bloquearse. Autoriza otra desde la app
+          Firma para seguir editando, o termina/cancela esta ventana.
         </p>
       </div>
       <button
@@ -2813,7 +2961,7 @@ onBeforeUnmount(() => {
         type="button"
         class="btn btn-primary btn-sm"
         :disabled="emergencyClosing"
-        @click="finishEmergencyEdit"
+        @click="finishEmergencyEdit()"
       >
         {{ emergencyClosing ? 'Cerrando…' : 'Terminar y enviar a revisión' }}
       </button>
@@ -3260,6 +3408,37 @@ onBeforeUnmount(() => {
       @close="sendOpen = false"
       @sent="onSent"
     />
+
+    <BaseModal
+      :open="emergencyDiscardOpen"
+      title="La ventana de emergencia venció"
+      description="Los cambios que no se guardaron no se pueden enviar."
+      size="sm"
+      @close="emergencyDiscardOpen = false"
+    >
+      <div class="space-y-3 px-5 py-4 text-[13px] leading-relaxed text-ink-muted">
+        <p v-if="canEmergencyEdit">
+          Puedes volver a autorizar la edición desde la app Firma y guardar los cambios, o
+          terminar con la última versión guardada.
+        </p>
+        <p v-else>
+          Ya no se puede reabrir esta ventana. Si terminas, se enviará a revisión la última
+          versión guardada y se descartarán los cambios que no llegaron a guardarse.
+        </p>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn-outline" @click="emergencyDiscardOpen = false">
+          Seguir editando
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          @click="emergencyDiscardOpen = false; finishEmergencyEdit(true)"
+        >
+          Terminar con lo guardado
+        </button>
+      </template>
+    </BaseModal>
 
     <BaseModal
       :open="exportUnlockOpen"

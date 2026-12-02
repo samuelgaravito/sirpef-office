@@ -745,7 +745,8 @@ cd backend
 | `npm run smoke:mobile-sign` | Firma móvil completa contra PostgreSQL y Chrome: clave EC, vinculación de Token, challenge, autorización TOTP, aprobación + firma, PDF sellado, certificado y QR público. |
 | `npm run smoke:export-unlock` | Exportación protegida contra PostgreSQL y Chrome: sin firma no se exporta, sin QR responde 403, el teléfono canjea el código, la primera descarga se entrega y el desbloqueo se consume. |
 | `npm run smoke:token` | TOTP y autorización de firma contra PostgreSQL: vectores RFC 6238, vinculación, recuperación, replay y reset. |
-| `npm run smoke:emergency-edit` | Edición de emergencia: solo el aprobador, TOTP obligatorio, certificado anterior supersedido y revisión pendiente. |
+| `npm run smoke:emergency-edit` | Edición de emergencia: solo el aprobador, TOTP obligatorio, la bandeja muestra la autorización, certificado anterior supersedido y revisión pendiente. |
+| `npm run smoke:duplicate` | Duplicación de documentos: copia como borrador propio, sin número/firmas/mensajes/comparticiones, conserva la plantilla si es usable y la descarta con aviso si no, también desde un enviado, y 404 sin acceso. |
 | `npm run smoke:errors:db` | Comprueba los fallos que solo existen con PostgreSQL real: correo duplicado, clave foránea rota, uuid inválido y error inesperado (que no debe filtrar detalles internos). |
 | `npm run smoke:errors:ui` | Con la web de desarrollo levantada, comprueba en un navegador real que un 4xx sale como aviso ámbar, un 5xx como error rojo con su referencia y una caída de red con un mensaje en español (no «Failed to fetch»). |
 | `npm run smoke:campaign` | Con la API levantada, verifica el diseño en uso: encender uno apaga el anterior, las plantillas cargan el que está en uso sin tocar estructura ni variables, el documento creado guarda ese diseño y lo conserva tras cambiar el diseño en uso (limpia los datos de prueba). |

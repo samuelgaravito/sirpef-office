@@ -38,7 +38,7 @@ import {
   type InboxStatusContext,
 } from '@/lib/labels';
 import { normalizeRouteId } from '@/lib/routes';
-import type { ExportAccess } from '@sirpefoffice/shared';
+import type { EmergencyEditSummary, ExportAccess } from '@sirpefoffice/shared';
 import { isDocumentMessage, isInboxMessage } from '@sirpefoffice/shared';
 import { useAuthStore } from '@/stores/auth';
 import type { InboxMessageDetail, InboxMessageSummary, ListResponse } from '@/types';
@@ -61,9 +61,25 @@ const pendingQueue = ref<InboxMessageSummary[]>([]);
 let liveTimer: number | undefined;
 let unsubscribeRealtime: (() => void) | undefined;
 
+/** Edición de emergencia autorizada desde la app Firma para este usuario. */
+const emergencyEdit = ref<EmergencyEditSummary | null>(null);
+const emergencyRemaining = ref('');
+const emergencyExpired = ref(false);
+let emergencyClock: number | undefined;
+let emergencyPoll: number | undefined;
+let emergencyPollBusy = false;
+/** Evita recrear intervalos/toasts cuando la vista ya se desmontó. */
+let alive = true;
+
 const messageId = computed(() => normalizeRouteId(route.params.id));
 
-const locked = computed(() => Boolean(message.value?.document.lockedAt) || message.value?.document.status === 'sent' || message.value?.document.status === 'cancelled');
+const locked = computed(
+  () =>
+    Boolean(message.value?.document.lockedAt) ||
+    message.value?.document.status === 'sent' ||
+    message.value?.document.status === 'cancelled' ||
+    Boolean(message.value?.document.emergencyEditOpen),
+);
 const exportAccess = computed<ExportAccess>(() => {
   const access = message.value?.exportAccess;
   if (access) return access;
@@ -150,7 +166,14 @@ async function load(): Promise<void> {
   errorMessage.value = '';
   try {
     const data = await api.get<InboxMessageDetail>(`/inbox/${id}`);
+    if (!alive) return;
     message.value = data;
+    emergencyEdit.value = data.emergencyEdit ?? null;
+    emergencyExpired.value = Boolean(
+      data.emergencyEdit &&
+        new Date(data.emergencyEdit.expiresAt).getTime() <= Date.now(),
+    );
+    updateEmergencyClock();
 
     if (data.isRecipient && data.status === 'sent' && !data.readAt) {
       await api.patch(`/inbox/${id}`, { read: true });
@@ -175,6 +198,96 @@ async function load(): Promise<void> {
     errorMessage.value = explainError(error, 'No se pudo cargar el mensaje');
   } finally {
     loading.value = false;
+    if (alive) syncEmergencyPolling();
+  }
+}
+
+/** Actualiza el tiempo restante de la ventana de emergencia. */
+function updateEmergencyClock(): void {
+  if (!emergencyEdit.value) {
+    emergencyRemaining.value = '';
+    emergencyExpired.value = false;
+    syncEmergencyClock();
+    return;
+  }
+
+  const remaining = new Date(emergencyEdit.value.expiresAt).getTime() - Date.now();
+  if (remaining <= 0) {
+    const alreadyExpired = emergencyExpired.value;
+    emergencyRemaining.value = 'La autorización expiró';
+    emergencyExpired.value = true;
+    syncEmergencyClock();
+    // El servidor manda: puede haber una ventana nueva o haberse cerrado.
+    if (!alreadyExpired) void refreshEmergencyState();
+    return;
+  }
+
+  emergencyExpired.value = false;
+  const minutes = Math.max(1, Math.ceil(remaining / 60_000));
+  emergencyRemaining.value = minutes === 1 ? 'Queda 1 minuto' : `Quedan ${minutes} minutos`;
+  syncEmergencyClock();
+}
+
+/** Refresca solo el estado de emergencia, sin recargar la vista ni marcar leído. */
+async function refreshEmergencyState(): Promise<void> {
+  const current = message.value;
+  if (!current || emergencyPollBusy) return;
+  emergencyPollBusy = true;
+  try {
+    const data = await api.get<InboxMessageDetail>(`/inbox/${current.id}`);
+    if (!alive) return;
+    const hadActive = Boolean(emergencyEdit.value) && !emergencyExpired.value;
+    const wasExpired = emergencyExpired.value;
+    message.value = data;
+    emergencyEdit.value = data.emergencyEdit ?? null;
+    const active = Boolean(
+      data.emergencyEdit && new Date(data.emergencyEdit.expiresAt).getTime() > Date.now(),
+    );
+    emergencyExpired.value = Boolean(data.emergencyEdit) && !active;
+    if (active) {
+      if (!hadActive) {
+        toast.success('Edición de emergencia autorizada desde la app. Ya puedes editar.');
+      }
+    } else if (data.emergencyEdit) {
+      if (!wasExpired) {
+        toast.warning(
+          'La ventana de edición de emergencia venció. Vuelve a autorizarla desde la app Firma.',
+        );
+      }
+    } else if (hadActive) {
+      toast.warning(
+        'La autorización de edición de emergencia ya no está vigente. Vuelve a autorizarla desde la app Firma.',
+      );
+    }
+    updateEmergencyClock();
+    syncEmergencyPolling();
+  } catch {
+    /* se reintenta en el siguiente ciclo */
+  } finally {
+    emergencyPollBusy = false;
+  }
+}
+
+/** Sondeo de respaldo mientras el aprobador espera o la ventana está vencida. */
+function syncEmergencyPolling(): void {
+  const should =
+    Boolean(message.value?.canEmergencyEdit) &&
+    message.value?.status === 'sent';
+  if (should && emergencyPoll === undefined) {
+    emergencyPoll = window.setInterval(() => void refreshEmergencyState(), 15_000);
+  } else if (!should && emergencyPoll !== undefined) {
+    window.clearInterval(emergencyPoll);
+    emergencyPoll = undefined;
+  }
+}
+
+function syncEmergencyClock(): void {
+  const should = Boolean(emergencyEdit.value) && !emergencyExpired.value;
+  if (should && emergencyClock === undefined) {
+    emergencyClock = window.setInterval(updateEmergencyClock, 30_000);
+  } else if (!should && emergencyClock !== undefined) {
+    window.clearInterval(emergencyClock);
+    emergencyClock = undefined;
   }
 }
 
@@ -314,8 +427,13 @@ onMounted(() => {
   unsubscribeRealtime = onRealtimeEvent(handleRealtime);
 });
 onBeforeUnmount(() => {
+  alive = false;
   window.removeEventListener('keydown', onKeydown);
   window.clearTimeout(liveTimer);
+  window.clearInterval(emergencyClock);
+  window.clearInterval(emergencyPoll);
+  emergencyClock = undefined;
+  emergencyPoll = undefined;
   unsubscribeRealtime?.();
 });
 </script>
@@ -347,12 +465,27 @@ onBeforeUnmount(() => {
           <div class="flex flex-wrap items-center gap-2">
             <InboxStatusChip :status="message.status" :context="chipContext" size="md" />
             <span
-              v-if="locked"
+              v-if="emergencyEdit && !emergencyExpired"
+              class="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-[12px] font-medium text-warning"
+            >
+              <Pencil class="size-3" />
+              Edición de emergencia · puedes editar
+            </span>
+            <span
+              v-else-if="locked"
               class="inline-flex items-center gap-1 rounded-full bg-surface-hover px-2 py-0.5 text-[12px] font-medium text-ink-subtle"
             >
               <Lock class="size-3" />
               Solo lectura
             </span>
+            <p class="sr-only" role="status" aria-live="polite">
+              <template v-if="emergencyEdit && !emergencyExpired">
+                Edición de emergencia autorizada. Ya puedes editar el documento.
+              </template>
+              <template v-else-if="emergencyEdit">
+                La autorización de edición de emergencia venció.
+              </template>
+            </p>
           </div>
 
           <h1 class="mt-2 text-[20px] font-semibold leading-tight tracking-tight text-ink">
@@ -406,7 +539,28 @@ onBeforeUnmount(() => {
               expandable
               fill
               @expand="viewerExpanded = true"
-            />
+            >
+              <template #actions>
+                <button
+                  v-if="emergencyEdit && !emergencyExpired"
+                  type="button"
+                  class="btn btn-primary btn-sm shrink-0"
+                  @click="openDocument"
+                >
+                  <Pencil class="size-3.5" />
+                  Editar de emergencia
+                </button>
+                <button
+                  v-else-if="emergencyEdit"
+                  type="button"
+                  class="btn btn-outline btn-sm shrink-0"
+                  @click="openDocument"
+                >
+                  <FileText class="size-3.5" />
+                  Abrir el editor
+                </button>
+              </template>
+            </DocumentViewer>
           </div>
 
           <aside class="flex min-w-0 flex-col gap-2.5 lg:min-h-0 lg:overflow-y-auto">
@@ -608,11 +762,56 @@ onBeforeUnmount(() => {
 
               <!-- Resultado de un envío -->
               <template v-else-if="message.status === 'sent'">
-                <p class="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-success">
-                  <CheckCircle2 class="size-3.5" />
-                  {{ message.isRecipient && !message.isSender ? 'Recibido' : 'Aprobado y enviado' }}
+                <p
+                  :class="[
+                    'flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide',
+                    emergencyEdit ? 'text-warning' : 'text-success',
+                  ]"
+                >
+                  <Pencil v-if="emergencyEdit" class="size-3.5" />
+                  <CheckCircle2 v-else class="size-3.5" />
+                  {{
+                    emergencyEdit
+                      ? emergencyExpired
+                        ? 'Edición de emergencia vencida'
+                        : 'Edición de emergencia autorizada'
+                      : message.isRecipient && !message.isSender
+                        ? 'Recibido'
+                        : 'Aprobado y enviado'
+                  }}
                 </p>
-                <p class="mt-1 text-[13px] leading-snug text-ink-muted">
+                <template v-if="emergencyEdit">
+                  <p v-if="!emergencyExpired" class="mt-1 text-[13px] leading-snug text-ink-muted">
+                    Autorizada desde la app Firma. {{ emergencyRemaining }} · hasta
+                    {{ formatDateTime(emergencyEdit.expiresAt) }}.
+                  </p>
+                  <p v-else class="mt-1 text-[13px] leading-snug text-ink-muted">
+                    La autorización caducó. Vuelve a autorizarla desde la app Firma; el botón
+                    aparecerá aquí solo.
+                  </p>
+                  <p class="mt-1 rounded-lg border border-hairline bg-surface-hover px-2.5 py-2 text-[12px] text-ink">
+                    <strong class="font-medium">Motivo:</strong> {{ emergencyEdit.reason }}
+                  </p>
+                  <button
+                    v-if="!emergencyExpired"
+                    type="button"
+                    class="btn btn-primary mt-3 w-full"
+                    @click="openDocument"
+                  >
+                    <Pencil class="size-4" />
+                    Editar de emergencia
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn btn-outline mt-3 w-full"
+                    @click="openDocument"
+                  >
+                    <FileText class="size-4" />
+                    Abrir el editor para terminar
+                  </button>
+                </template>
+                <p v-else class="mt-1 text-[13px] leading-snug text-ink-muted">
                   <template v-if="message.isRecipient && !message.isSender">
                     El documento quedó bloqueado como solo lectura.
                   </template>
@@ -621,6 +820,14 @@ onBeforeUnmount(() => {
                     <template v-if="message.approvedAt"> · {{ formatDateTime(message.approvedAt) }}</template>.
                     Quedó bloqueado como solo lectura.
                   </template>
+                </p>
+                <p
+                  v-if="!emergencyEdit && message.canEmergencyEdit"
+                  class="mt-3 rounded-lg border border-warning/20 bg-warning-soft/50 px-2.5 py-2 text-[12.5px] text-ink-muted"
+                >
+                  Para corregirlo, autoriza una
+                  <strong class="font-medium text-ink">edición de emergencia</strong> en la app
+                  Firma (Acciones del aprobador). El botón aparecerá aquí automáticamente.
                 </p>
                 <p
                   v-if="!message.signature && !message.annulledAt"
@@ -817,6 +1024,15 @@ onBeforeUnmount(() => {
                 {{ canApprove ? 'La aprobación o el rechazo se realizan desde la app móvil.' : 'Vista final del documento.' }}
               </template>
             </span>
+            <button
+              v-if="emergencyEdit && !emergencyExpired"
+              type="button"
+              class="btn btn-primary btn-sm"
+              @click="openDocument"
+            >
+              <Pencil class="size-4" />
+              Editar de emergencia
+            </button>
             <button type="button" class="btn btn-outline btn-sm" @click="viewerExpanded = false">
               Cerrar
             </button>
