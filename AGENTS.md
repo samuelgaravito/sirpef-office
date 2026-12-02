@@ -126,7 +126,12 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
 - `npm run smoke:token` prueba el token TOTP y la autorización de firma contra PostgreSQL:
   vectores RFC 6238, vinculación, códigos de recuperación, replay, reset y limpieza.
 - `npm run smoke:emergency-edit` prueba la edición de emergencia con TOTP: solo el
-  aprobador, mensaje y certificado anteriores supersedidos y revisión pendiente.
+  aprobador, la bandeja muestra la autorización, mensaje y certificado anteriores
+  supersedidos y revisión pendiente.
+- `npm run smoke:duplicate` prueba la duplicación de documentos contra PostgreSQL: la
+  copia es un borrador propio, no arrastra número/firmas/mensajes/comparticiones, conserva
+  la plantilla si es usable (y la descarta con aviso si no), un enviado también se duplica
+  y sin acceso responde 404.
 - `npm run smoke:*` restantes (inbox, annul, numbering, campaign, template-share) necesitan **la API
   levantada** en `SD_API` (por defecto `http://localhost:3101/api`) y **la misma base de
   datos**: importan `src/db/index.js` y firman tokens con `signAccessToken`. Crean

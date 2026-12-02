@@ -14,7 +14,9 @@ import { buildApp } from '../src/app.js';
 import { db, sql } from '../src/db/index.js';
 import {
   documentEmergencyEdits,
+  documentMessageRecipients,
   documentMessages,
+  documentShares,
   documentSignatures,
   documents,
   signatureCertificates,
@@ -154,6 +156,15 @@ async function main(): Promise<void> {
     .returning();
   if (!originalMessage) throw new Error('No se pudo crear el mensaje original');
 
+  // Destinatario adicional: sirve para comprobar que la emergencia no se filtra.
+  await db
+    .insert(documentMessageRecipients)
+    .values({ messageId: originalMessage.id, userId: otherAdmin.id });
+  await db
+    .insert(documentShares)
+    .values({ documentId: document.id, userId: otherAdmin.id, permission: 'viewer' })
+    .onConflictDoNothing();
+
   const [oldSignature] = await db
     .insert(documentSignatures)
     .values({
@@ -185,6 +196,19 @@ async function main(): Promise<void> {
   try {
     const code = totpCode({ secret, step: currentTotpStep() });
 
+    const inboxBefore = await call<{ emergencyEdit: unknown; canEmergencyEdit: boolean }>(
+      app,
+      `/api/inbox/${originalMessage.id}`,
+      approverToken,
+      'GET',
+    );
+    assert(
+      inboxBefore.status === 200 &&
+        inboxBefore.body.canEmergencyEdit === true &&
+        inboxBefore.body.emergencyEdit === null,
+      'La bandeja ofrece autorizar la emergencia antes de abrirla',
+    );
+
     const other = await call(
       app,
       `/api/documents/${document.id}/emergency-edit`,
@@ -210,6 +234,74 @@ async function main(): Promise<void> {
       },
     );
     assert(start.status === 200 && Boolean(start.body.emergencyEditId), 'El aprobador abre la emergencia con TOTP');
+
+    const inboxAfterStart = await call<{
+      emergencyEdit: { id: string; expiresAt: string } | null;
+      canEmergencyEdit: boolean;
+    }>(app, `/api/inbox/${originalMessage.id}`, approverToken, 'GET');
+    assert(
+      inboxAfterStart.status === 200 &&
+        inboxAfterStart.body.emergencyEdit?.id === start.body.emergencyEditId,
+      'La bandeja ve la edición de emergencia autorizada',
+    );
+    assert(
+      inboxAfterStart.body.canEmergencyEdit === false,
+      'La bandeja no ofrece autorizar otra mientras la ventana está abierta',
+    );
+
+    const otherInbox = await call<{
+      emergencyEdit: unknown;
+      canEmergencyEdit: boolean;
+    }>(app, `/api/inbox/${originalMessage.id}`, otherToken, 'GET');
+    assert(
+      otherInbox.status === 200 &&
+        otherInbox.body.emergencyEdit === null &&
+        otherInbox.body.canEmergencyEdit === false,
+      'Otro administrador no ve ni puede reabrir la emergencia',
+    );
+
+    // Caducidad: la ventana sigue visible para terminarla, pero no permite
+    // guardar y vuelve a ofrecer autorizarla.
+    await db
+      .update(documentEmergencyEdits)
+      .set({ expiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(documentEmergencyEdits.id, start.body.emergencyEditId));
+    const inboxExpired = await call<{
+      emergencyEdit: { id: string } | null;
+      canEmergencyEdit: boolean;
+    }>(app, `/api/inbox/${originalMessage.id}`, approverToken, 'GET');
+    assert(
+      inboxExpired.status === 200 &&
+        inboxExpired.body.emergencyEdit?.id === start.body.emergencyEditId &&
+        inboxExpired.body.canEmergencyEdit === true,
+      'Una ventana vencida se conserva y permite reautorizar',
+    );
+    const expiredSave = await call<{ error?: string }>(
+      app,
+      `/api/documents/${document.id}/content`,
+      approverToken,
+      'PUT',
+      {
+        content: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Intento vencido.' }] },
+          ],
+        },
+        title: document.title,
+        description: document.description,
+        data: {},
+        expectedVersion: 1,
+      },
+    );
+    assert(
+      expiredSave.status === 403 && expiredSave.body.error === 'EMERGENCY_EDIT_EXPIRED',
+      'Una ventana vencida no permite guardar',
+    );
+    await db
+      .update(documentEmergencyEdits)
+      .set({ expiresAt: new Date(Date.now() + 30 * 60 * 1000) })
+      .where(eq(documentEmergencyEdits.id, start.body.emergencyEditId));
 
     const saved = await call(
       app,
@@ -273,6 +365,32 @@ async function main(): Promise<void> {
     );
     assert(finish.status === 200 && finish.body.changed, 'Se cierra la emergencia y se crea la revisión');
 
+    const inboxAfterFinish = await call<{ emergencyEdit: unknown; canEmergencyEdit: boolean }>(
+      app,
+      `/api/inbox/${originalMessage.id}`,
+      approverToken,
+      'GET',
+    );
+    assert(
+      inboxAfterFinish.status === 200 && inboxAfterFinish.body.emergencyEdit === null,
+      'La bandeja deja de mostrar la edición de emergencia al terminar',
+    );
+    assert(
+      inboxAfterFinish.body.canEmergencyEdit === false,
+      'La bandeja no permite reabrir una emergencia sobre la revisión',
+    );
+
+    const documentAfterFinish = await call<{
+      emergencyEdit: unknown;
+      canEmergencyEdit: boolean;
+    }>(app, `/api/documents/${document.id}`, approverToken, 'GET');
+    assert(
+      documentAfterFinish.status === 200 &&
+        documentAfterFinish.body.emergencyEdit === null &&
+        documentAfterFinish.body.canEmergencyEdit === false,
+      'El detalle del documento no ofrece reabrir la emergencia sobre la revisión',
+    );
+
     const [newMessage] = await db
       .select()
       .from(documentMessages)
@@ -286,6 +404,61 @@ async function main(): Promise<void> {
       .where(eq(documentEmergencyEdits.id, start.body.emergencyEditId))
       .limit(1);
     assert(edit?.status === 'finished', 'La edición de emergencia queda auditada como terminada');
+
+    // Un memo anulado no se reabre ni con una ventana de emergencia abierta.
+    const [cancelledDocument] = await db
+      .update(documents)
+      .set({ status: 'cancelled' })
+      .where(eq(documents.id, document.id))
+      .returning();
+    if (!cancelledDocument) throw new Error('No se pudo anular el documento de prueba');
+    await db.insert(documentEmergencyEdits).values({
+      documentId: document.id,
+      requestedBy: approver.id,
+      originalMessageId: finish.body.messageId,
+      reason: 'Intento de edición sobre un memo anulado',
+      previousStatus: cancelledDocument.status,
+      previousVersion: cancelledDocument.version,
+      previousLockedAt: cancelledDocument.lockedAt,
+      previousLockedBy: cancelledDocument.lockedBy,
+      previousDocNumber: cancelledDocument.docNumber,
+      beforeContentSha256: 'cancelled-doc',
+      startedAt: new Date(),
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      reauthMethod: 'totp',
+      status: 'open',
+      updatedAt: new Date(),
+    });
+    const cancelledDetail = await call<{
+      emergencyEdit: unknown;
+      canEmergencyEdit: boolean;
+    }>(app, `/api/documents/${document.id}`, approverToken, 'GET');
+    assert(
+      cancelledDetail.status === 200 &&
+        cancelledDetail.body.emergencyEdit === null &&
+        cancelledDetail.body.canEmergencyEdit === false,
+      'Un memo anulado no ofrece edición de emergencia',
+    );
+    const cancelledSave = await call<{ error?: string }>(
+      app,
+      `/api/documents/${document.id}/content`,
+      approverToken,
+      'PUT',
+      {
+        content: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Anulado.' }] }],
+        },
+        title: cancelledDocument.title,
+        description: cancelledDocument.description,
+        data: {},
+        expectedVersion: cancelledDocument.version,
+      },
+    );
+    assert(
+      cancelledSave.status === 409 && cancelledSave.body.error === 'DOCUMENT_LOCKED',
+      'Un memo anulado no se edita ni con una emergencia abierta',
+    );
 
     console.log('\n✔ Smoke de edición de emergencia completo');
   } finally {

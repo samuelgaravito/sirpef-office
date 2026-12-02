@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Copy, ExternalLink, Lock, MoreVertical, RotateCcw, Trash2 } from 'lucide-vue-next';
+import { Copy, ExternalLink, Loader2, Lock, MoreVertical, RotateCcw, Trash2 } from 'lucide-vue-next';
 import { computed } from 'vue';
 
 import DocumentPreview from '@/components/documents/DocumentPreview.vue';
@@ -8,7 +8,18 @@ import UserAvatar from '@/components/ui/UserAvatar.vue';
 import { docTypeLabel, relativeTime, STATUS_ACCENTS, STATUS_LABELS, STATUS_STYLES } from '@/lib/labels';
 import type { DocumentSummary } from '@sirpefoffice/shared';
 
-const props = defineProps<{ document: DocumentSummary; showOwner?: boolean; trashed?: boolean }>();
+const props = withDefaults(
+  defineProps<{
+    document: DocumentSummary;
+    showOwner?: boolean;
+    trashed?: boolean;
+    /** Hay una duplicación en curso para este documento. */
+    duplicating?: boolean;
+    /** Hay otra duplicación en curso: bloquea la acción en todas las tarjetas. */
+    duplicateDisabled?: boolean;
+  }>(),
+  { duplicating: false, duplicateDisabled: false },
+);
 
 const emit = defineEmits<{
   open: [id: string];
@@ -48,10 +59,22 @@ function openDocument(): void {
 <template>
   <article
     :class="[
-      'card group flex flex-col border-l-[3px] transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-pop',
+      'card group relative flex flex-col border-l-[3px] transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-pop',
       STATUS_ACCENTS[document.status],
     ]"
+    :aria-busy="duplicating ? 'true' : undefined"
   >
+    <div
+      v-if="duplicating"
+      class="absolute inset-0 z-20 grid place-items-center rounded-[7px] bg-surface/85 backdrop-blur-[1px]"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="flex items-center gap-2 text-[12.5px] font-medium text-ink-muted">
+        <Loader2 class="size-4 animate-spin" />
+        Duplicando…
+      </span>
+    </div>
     <button
       type="button"
       class="flex justify-center overflow-hidden rounded-t-[7px] border-b border-hairline bg-[#e9eef5] px-2.5 pb-2.5 pt-2.5 text-left shadow-[inset_0_1px_3px_rgb(4_30_66/0.06)]"
@@ -104,12 +127,14 @@ function openDocument(): void {
         class="mt-0.5"
       />
 
-      <BaseDropdown align="right" width="w-44">
-        <template #trigger>
+      <BaseDropdown align="right" width="w-40">
+        <template #trigger="{ open }">
           <button
             type="button"
-            class="rounded-md p-1 text-ink-subtle opacity-0 transition-all hover:bg-surface-hover hover:text-ink group-hover:opacity-100 focus:opacity-100"
-            aria-label="Acciones del documento"
+            class="rounded-md p-1 text-ink-subtle transition-colors hover:bg-surface-hover hover:text-ink focus-visible:bg-surface-hover"
+            :aria-label="`Acciones de «${document.title}»`"
+            aria-haspopup="true"
+            :aria-expanded="open"
           >
             <MoreVertical class="size-4" />
           </button>
@@ -126,11 +151,14 @@ function openDocument(): void {
             </button>
             <button
               type="button"
-              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] leading-tight text-ink-muted hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="duplicating || duplicateDisabled"
+              title="Crea una copia editable sin modificar este documento"
               @click="emit('duplicate', document)"
             >
-              <Copy class="size-4" />
-              Duplicar
+              <Loader2 v-if="duplicating" class="size-4 shrink-0 animate-spin" />
+              <Copy v-else class="size-4 shrink-0" />
+              {{ duplicating ? 'Duplicando…' : 'Duplicar como borrador' }}
             </button>
             <button
               v-if="document.permission === 'owner' && !isLocked"

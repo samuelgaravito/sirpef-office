@@ -529,6 +529,18 @@ export interface InboxSignatureSummary {
 }
 
 /**
+ * Ventana de edición de emergencia abierta por el usuario actual.
+ *
+ * Se autoriza con Token desde la app Firma y habilita la edición web durante
+ * un tiempo limitado. Solo la ve quien la abrió.
+ */
+export interface EmergencyEditSummary {
+  id: string;
+  reason: string;
+  expiresAt: string;
+}
+
+/**
  * Estado de exportación para la sesión web actual.
  *
  * Exportar exige tres cosas: que el documento tenga una firma sellada
@@ -567,6 +579,13 @@ export interface InboxMessageDetail extends InboxMessageSummary {
   canApprove: boolean;
   /** El aprobador del memo puede anularlo si sigue aprobado y enviado. */
   canAnnul: boolean;
+  /**
+   * El aprobador vigente puede autorizar una edición de emergencia desde la
+   * app Firma. No hay ninguna abierta por él en este momento.
+   */
+  canEmergencyEdit: boolean;
+  /** Edición de emergencia abierta por el usuario actual, si existe. */
+  emergencyEdit: EmergencyEditSummary | null;
   isRecipient: boolean;
   isSender: boolean;
   readAt: string | null;

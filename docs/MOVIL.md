@@ -704,14 +704,19 @@ diálogo. El backend sigue validando el código y el dispositivo.
 ## Edición de emergencia
 
 Solo el administrador que aprobó la versión vigente puede reabrir un documento
-bloqueado. La web exige TOTP de SirpefOffice Token, motivo y número del
-documento. Al primer cambio:
+bloqueado. Se autoriza desde la app Firma con TOTP de SirpefOffice Token y un
+motivo. Al primer cambio:
 
 - el documento pasa a `in_review`;
 - las firmas y certificados anteriores quedan supersedidos;
 - el mensaje anterior queda `superseded`;
 - se crea una revisión pendiente;
 - el aprobador debe volver a aprobar y firmar.
+
+La web detecta la autorización automáticamente: en la bandeja aparece el aviso
+y el botón **«Editar de emergencia»**, y el editor se abre desbloqueado. Si la
+ventana de 30 minutos caduca, el botón desaparece y el editor vuelve a
+bloquearse.
 
 El QR del certificado anterior responde `valid:false` y `superseded:true`.
 El detalle está en [`docs/TOKEN.md`](TOKEN.md).
