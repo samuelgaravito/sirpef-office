@@ -9,9 +9,11 @@ import {
   Download,
   FileCode2,
   FileText,
+  Info,
   Loader2,
   Lock,
   Pencil,
+  RotateCcw,
   Send,
   ShieldCheck,
   TriangleAlert,
@@ -131,9 +133,21 @@ const queueLabel = computed(() => {
   return `${pendingPosition.value + 1} de ${total}`;
 });
 const showQueue = computed(() => canApprove.value && pendingQueue.value.length > 1);
-const versionChanged = computed(
-  () => Boolean(message.value && message.value.documentVersion !== message.value.document.version),
-);
+/** Versión en la que quedó el documento al restaurar el contenido enviado. */
+const restoredSentVersion = ref<number | null>(null);
+const restoringVersion = ref(false);
+const versionChanged = computed(() => {
+  if (!message.value) return false;
+  // Restaurar crea una versión nueva con el contenido enviado: mientras nadie
+  // vuelva a editarlo, no hay nada distinto que revisar.
+  if (
+    restoredSentVersion.value !== null &&
+    message.value.document.version === restoredSentVersion.value
+  ) {
+    return false;
+  }
+  return message.value.documentVersion !== message.value.document.version;
+});
 const showDecisionBlock = computed(() => {
   if (!message.value) return false;
   if (canApprove.value) return true;
@@ -348,6 +362,25 @@ async function exportDocument(format: 'pdf' | 'docx' | 'html'): Promise<void> {
   }
 }
 
+/** Devuelve el documento pendiente al contenido que se envió a aprobación. */
+async function restoreSentVersion(): Promise<void> {
+  const current = message.value;
+  if (!current || restoringVersion.value) return;
+  restoringVersion.value = true;
+  try {
+    const result = await api.post<{ version: number }>(
+      `/documents/${current.document.id}/restore/${current.documentVersion}`,
+    );
+    restoredSentVersion.value = result?.version ?? null;
+    await load();
+    toast.success('Se restauró la versión enviada. El documento vuelve a coincidir con lo que se envió.');
+  } catch (error) {
+    toast.failure(error, 'No se pudo restaurar la versión enviada');
+  } finally {
+    restoringVersion.value = false;
+  }
+}
+
 async function cancelSend(): Promise<void> {
   if (!message.value || cancelling.value) return;
   cancelling.value = true;
@@ -394,6 +427,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 watch(messageId, () => {
   viewerExpanded.value = false;
+  restoredSentVersion.value = null;
   void load();
 });
 function handleRealtime(event: import('@sirpefoffice/shared').RealtimeMessage): void {
@@ -498,7 +532,7 @@ onBeforeUnmount(() => {
             <span aria-hidden="true">·</span>
             <span>{{ formatDateTime(message.sentAt ?? message.createdAt) }}</span>
             <span aria-hidden="true">·</span>
-            <span>v{{ message.documentVersion }}</span>
+            <span title="Contenido que se envió a aprobación">Versión enviada</span>
             <span aria-hidden="true">·</span>
             <span :title="recipientNames">{{ recipientCount }} destinatario{{ recipientCount === 1 ? '' : 's' }}</span>
           </div>
@@ -598,14 +632,27 @@ onBeforeUnmount(() => {
 
                 <div
                   v-if="versionChanged"
-                  class="mt-2 rounded-lg border border-danger/20 bg-danger-soft/50 px-2.5 py-1.5 text-[13px] text-danger"
+                  class="mt-2 rounded-lg border border-warning/25 bg-warning-soft/40 px-2.5 py-2 text-[12.5px] leading-snug text-ink-muted"
                 >
                   <p class="flex items-start gap-1.5">
-                    <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
+                    <Info class="mt-0.5 size-3.5 shrink-0 text-warning" />
                     <span>
-                      Cambió desde el envío (v{{ message.documentVersion }} → v{{ message.document.version }}).
+                      La solicitud cambió después del envío. Revisa el documento actual; puedes
+                      restaurar la versión enviada o firmar la versión actual desde la app.
                     </span>
                   </p>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm mt-2 w-full"
+                    :disabled="restoringVersion"
+                    @click="restoreSentVersion"
+                  >
+                    <component
+                      :is="restoringVersion ? Loader2 : RotateCcw"
+                      :class="['size-3.5', restoringVersion ? 'animate-spin' : '']"
+                    />
+                    {{ restoringVersion ? 'Restaurando…' : 'Restaurar versión enviada' }}
+                  </button>
                 </div>
 
                 <div class="mt-3 rounded-lg border border-warning/20 bg-warning-soft/50 px-2.5 py-2 text-[12.5px] leading-snug text-ink-muted">
@@ -647,7 +694,7 @@ onBeforeUnmount(() => {
                     class="font-medium text-accent hover:underline"
                     @click="openDocument"
                   >
-                    Prefiero corregirlo yo →
+                    Corregir esta solicitud →
                   </button>
                   <span
                     class="grid size-5 cursor-help place-items-center rounded-full border border-hairline text-[11.5px] font-semibold text-ink-subtle"
@@ -982,7 +1029,7 @@ onBeforeUnmount(() => {
             <div class="min-w-0">
               <p class="truncate text-[13px] font-semibold text-ink">{{ message.document.title }}</p>
               <p class="text-meta truncate">
-                {{ message.subject }} · v{{ message.documentVersion }}
+                {{ message.subject }} · Versión enviada
               </p>
             </div>
             <button
@@ -1013,17 +1060,30 @@ onBeforeUnmount(() => {
             <span
               :class="[
                 'mr-auto flex items-center gap-1.5 text-[13px]',
-                versionChanged ? 'font-medium text-danger' : 'text-ink-subtle',
+                versionChanged ? 'font-medium text-warning' : 'text-ink-subtle',
               ]"
             >
               <TriangleAlert v-if="versionChanged" class="size-3.5 shrink-0" />
               <template v-if="versionChanged">
-                El documento cambió desde el envío (v{{ message.documentVersion }} → v{{ message.document.version }}). Revísalo antes de aprobar.
+                La solicitud cambió después del envío. Revísala antes de firmar desde la app.
               </template>
               <template v-else>
                 {{ canApprove ? 'La aprobación o el rechazo se realizan desde la app móvil.' : 'Vista final del documento.' }}
               </template>
             </span>
+            <button
+              v-if="versionChanged && canApprove"
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="restoringVersion"
+              @click="restoreSentVersion"
+            >
+              <component
+                :is="restoringVersion ? Loader2 : RotateCcw"
+                :class="['size-3.5', restoringVersion ? 'animate-spin' : '']"
+              />
+              {{ restoringVersion ? 'Restaurando…' : 'Restaurar versión enviada' }}
+            </button>
             <button
               v-if="emergencyEdit && !emergencyExpired"
               type="button"
