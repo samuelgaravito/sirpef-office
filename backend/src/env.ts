@@ -170,6 +170,13 @@ const envSchema = z.object({
   /** Ventana para elegir el formato después de escanear (una sola descarga). */
   EXPORT_UNLOCK_GRANT_TTL_SECONDS: z.coerce.number().int().positive().default(120),
 
+  /* ── Bandeja ───────────────────────────────────────────────────────── */
+  /**
+   * Tope de destinatarios de un envío. Se resuelve después de expandir las
+   * oficinas, excluir al remitente y descartar inactivos.
+   */
+  INBOX_MAX_RECIPIENTS: z.coerce.number().int().positive().default(1_000),
+
   /* ── Token TOTP de autorización de firma ──────────────────────────── */
   /** Emisor que aparece en la URI otpauth://. */
   TOTP_ISSUER: z.string().default('SirpefOffice'),

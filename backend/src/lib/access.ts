@@ -312,6 +312,23 @@ export async function getDocumentAccess(
 
   if (doc.ownerId === userId) return { document: doc, permission: 'owner' };
 
+  // El responsable asignado de un envío pendiente puede editar mientras lo
+  // revisa, aunque no tenga una compartición explícita. Tiene prioridad sobre
+  // cualquier share previo para que una compartición de solo lectura no le
+  // impida corregir el borrador antes de aprobar.
+  const [pendingApprover] = await db
+    .select({ id: documentMessages.id })
+    .from(documentMessages)
+    .where(
+      and(
+        eq(documentMessages.documentId, documentId),
+        eq(documentMessages.status, 'pending_approval'),
+        eq(documentMessages.approverId, userId),
+      ),
+    )
+    .limit(1);
+  if (pendingApprover) return { document: doc, permission: 'editor' };
+
   const [share] = await db
     .select()
     .from(documentShares)

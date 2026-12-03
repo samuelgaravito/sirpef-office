@@ -1,11 +1,12 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
 import { MENU_CATALOG, MENU_KEYS, normalizeMenuKeys } from '@sirpefoffice/shared';
+import type { UserMenuAssignment } from '@sirpefoffice/shared';
 
 import { db } from '../../db/index.js';
-import { users } from '../../db/schema.js';
+import { officeSigners, offices, users } from '../../db/schema.js';
 import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
 import { notFound } from '../../lib/errors.js';
 import { toPublicUser } from '../../lib/mappers.js';
@@ -25,8 +26,30 @@ export async function menuRoutes(app: FastifyInstance): Promise<void> {
   app.get('/users', async (request) => {
     await requireAdmin(request);
 
-    const rows = await db.select().from(users).orderBy(asc(users.name));
-    return { items: rows.map(toPublicUser) };
+    const rows = await db
+      .select({
+        user: users,
+        officeName: offices.name,
+        isOfficeSigner: sql<boolean>`exists (
+          select 1 from ${officeSigners}
+          where ${officeSigners.userId} = ${users.id}
+            and ${officeSigners.kind} = 'office'
+            and ${officeSigners.officeId} = ${users.officeId}
+            and ${officeSigners.validTo} is null
+        )`,
+      })
+      .from(users)
+      .leftJoin(offices, eq(offices.id, users.officeId))
+      .orderBy(asc(users.name));
+
+    const items: UserMenuAssignment[] = rows.map((row) => ({
+      ...toPublicUser(row.user),
+      officeId: row.user.officeId,
+      officeName: row.officeName,
+      isOfficeSigner: Boolean(row.isOfficeSigner),
+    }));
+
+    return { items };
   });
 
   /** Reemplaza la selección de menús de un usuario. */

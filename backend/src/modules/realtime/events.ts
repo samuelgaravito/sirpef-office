@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import type {
   DocumentRealtimeChange,
   DocumentRealtimeEventType,
@@ -9,11 +9,43 @@ import type {
 } from '@sirpefoffice/shared';
 
 import { db, sql } from '../../db/index.js';
-import { documentShares, documents } from '../../db/schema.js';
+import { documentMessages, documentShares, documents } from '../../db/schema.js';
 import { sendPushForRealtimeEvent } from '../notifications/push.js';
 
 /** Canal de PostgreSQL por el que viajan los eventos. */
 export const REALTIME_CHANNEL = 'sirpefoffice_realtime';
+
+/** PostgreSQL limita `NOTIFY` a ~8 KB; se deja margen para el resto del JSON. */
+const REALTIME_CHUNK_BYTES = 6_000;
+
+/**
+ * Divide el evento en varios `NOTIFY` para que la lista de usuarios no
+ * desborde el límite de PostgreSQL. Cada trozo repite el mismo payload y solo
+ * cambia `userIds`.
+ */
+function chunkRealtimeEvent(event: RealtimeEvent): RealtimeEvent[] {
+  if (event.userIds.length === 0) return [event];
+
+  const baseBytes = Buffer.byteLength(JSON.stringify({ ...event, userIds: [] }));
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentBytes = baseBytes;
+
+  for (const userId of event.userIds) {
+    // Cuatro bytes de margen por comillas y coma.
+    const cost = Buffer.byteLength(userId) + 4;
+    if (current.length > 0 && currentBytes + cost > REALTIME_CHUNK_BYTES) {
+      chunks.push(current);
+      current = [];
+      currentBytes = baseBytes;
+    }
+    current.push(userId);
+    currentBytes += cost;
+  }
+
+  if (current.length > 0) chunks.push(current);
+  return chunks.map((userIds) => ({ ...event, userIds }) as RealtimeEvent);
+}
 
 /**
  * Publica un evento para todos los procesos conectados a la base de datos.
@@ -24,16 +56,18 @@ export const REALTIME_CHANNEL = 'sirpefoffice_realtime';
  * llegarían al navegador.
  */
 export async function publishRealtimeEvent(event: RealtimeEvent): Promise<void> {
-  try {
-    await sql.notify(REALTIME_CHANNEL, JSON.stringify(event));
-    // El push se lanza en segundo plano: no debe frenar la ruta que lo origina.
-    void sendPushForRealtimeEvent(event).catch((error) => {
-      console.error('No se pudo enviar el push del evento:', error);
-    });
-  } catch (error) {
-    // El aviso en tiempo real es accesorio: nunca debe romper la operación
-    // que lo origina.
-    console.error('No se pudo publicar el evento en tiempo real:', error);
+  for (const chunk of chunkRealtimeEvent(event)) {
+    try {
+      await sql.notify(REALTIME_CHANNEL, JSON.stringify(chunk));
+      // El push se lanza en segundo plano: no debe frenar la ruta que lo origina.
+      void sendPushForRealtimeEvent(chunk).catch((error) => {
+        console.error('No se pudo enviar el push del evento:', error);
+      });
+    } catch (error) {
+      // El aviso en tiempo real es accesorio: nunca debe romper la operación
+      // que lo origina.
+      console.error('No se pudo publicar el evento en tiempo real:', error);
+    }
   }
 }
 
@@ -75,11 +109,12 @@ export async function publishInboxEvent(params: {
 }
 
 /**
- * Audiencia de un documento: propietario + usuarios con acceso explícito.
+ * Audiencia de un documento: propietario + usuarios con acceso explícito +
+ * responsables de un envío pendiente.
  *
- * Los destinatarios de un envío y los administradores que deben aprobarlo
- * reciben una fila en `document_shares` dentro de la operación, así que
- * quedan incluidos sin consultas adicionales.
+ * Los destinatarios ya aprobados conservan una fila en `document_shares`,
+ * pero el aprobador de un pendiente tiene acceso dinámico y no se comparte
+ * con él: por eso se une aquí.
  */
 export async function documentAudience(documentId: string): Promise<string[]> {
   const [doc] = await db
@@ -95,7 +130,27 @@ export async function documentAudience(documentId: string): Promise<string[]> {
     .from(documentShares)
     .where(eq(documentShares.documentId, documentId));
 
-  return [...new Set([doc.ownerId, ...shares.map((share) => share.userId)])];
+  const approvers = await db
+    .select({ userId: documentMessages.approverId })
+    .from(documentMessages)
+    .where(
+      and(
+        eq(documentMessages.documentId, documentId),
+        eq(documentMessages.status, 'pending_approval'),
+        isNotNull(documentMessages.approverId),
+      ),
+    )
+    .groupBy(documentMessages.approverId);
+
+  return [
+    ...new Set([
+      doc.ownerId,
+      ...shares.map((share) => share.userId),
+      ...approvers
+        .map((approver) => approver.userId)
+        .filter((id): id is string => Boolean(id)),
+    ]),
+  ];
 }
 
 /** Publica un cambio sobre un documento. */

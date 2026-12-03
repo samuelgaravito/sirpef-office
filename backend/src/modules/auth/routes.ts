@@ -10,6 +10,7 @@ import { db } from '../../db/index.js';
 import {
   mobileDevices,
   mobilePairingCodes,
+  offices,
   refreshTokens,
   totpCredentials,
   totpPairingCodes,
@@ -18,6 +19,7 @@ import {
   type UserRow,
 } from '../../db/schema.js';
 import { env } from '../../env.js';
+import { getUserCapabilities } from '../../lib/approvers.js';
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
@@ -27,6 +29,7 @@ import {
   setAuthCookies,
 } from '../../lib/auth-guard.js';
 import { AppError, badRequest, conflict, forbidden, internal, notFound, unauthorized } from '../../lib/errors.js';
+import { closeOfficeSignerDesignations } from '../../lib/office-signers.js';
 import {
   assertSessionUsable,
   clientKindFrom,
@@ -1217,6 +1220,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return { user: toPublicUser(user) };
   });
 
+  /** Capacidades del usuario para el flujo de oficinas y firma. */
+  app.get('/capabilities', async (request) => {
+    const auth = await authenticate(request);
+    return getUserCapabilities(auth.sub);
+  });
+
   /** Actualiza el perfil (nombre, avatar y contraseña). */
   app.patch('/me', async (request) => {
     const auth = await authenticate(request);
@@ -1245,6 +1254,60 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     if (!updated) throw internal('PROFILE_UPDATE_FAILED', 'No se pudo actualizar el perfil');
 
     return { user: toPublicUser(updated) };
+  });
+
+  /** Asigna o retira la oficina de una persona (solo administradores). */
+  app.put('/users/:id/office', async (request) => {
+    const admin = await requireAdmin(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const body = z
+      .object({ officeId: z.uuid().nullable() })
+      .parse(request.body);
+
+    const [target] = await db
+      .select({ id: users.id, officeId: users.officeId })
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+
+    if (!target) throw notFound('Usuario no encontrado');
+
+    let officeName: string | null = null;
+    if (body.officeId) {
+      const [office] = await db
+        .select({ id: offices.id, name: offices.name, isActive: offices.isActive })
+        .from(offices)
+        .where(eq(offices.id, body.officeId))
+        .limit(1);
+
+      if (!office) {
+        throw notFound('La oficina indicada no existe');
+      }
+      if (!office.isActive) {
+        throw conflict('La oficina indicada está inactiva', { field: 'officeId' });
+      }
+      officeName = office.name;
+    }
+
+    if (target.officeId !== body.officeId) {
+      await closeOfficeSignerDesignations(
+        target.id,
+        { exceptOfficeId: body.officeId, reason: 'Cambio de oficina' },
+      );
+
+      await db
+        .update(users)
+        .set({ officeId: body.officeId, updatedAt: new Date() })
+        .where(eq(users.id, target.id));
+    }
+
+    return {
+      ok: true,
+      userId: target.id,
+      officeId: body.officeId,
+      officeName,
+      actorId: admin.sub,
+    };
   });
 
   /** Lista de usuarios activos, para compartir documentos (solo lectura). */

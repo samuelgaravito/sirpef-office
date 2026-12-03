@@ -63,35 +63,46 @@ async function sendWebPush(
   if (subscriptions.length === 0 || !ensureWebPush()) return;
 
   const body = JSON.stringify(payload);
-  await Promise.all(
-    subscriptions.map(async (subscription) => {
-      if (!subscription.p256dh || !subscription.auth) return;
-      try {
-        await sendNotification(
-          {
-            endpoint: subscription.endpoint,
-            keys: { p256dh: subscription.p256dh, auth: subscription.auth },
-          },
-          body,
-          { TTL: 60 * 60 },
-        );
-        await db
-          .update(pushSubscriptions)
-          .set({ lastUsedAt: new Date(), failureCount: 0 })
-          .where(eq(pushSubscriptions.id, subscription.id));
-      } catch (error) {
-        const status = (error as { statusCode?: number }).statusCode;
-        if (status === 404 || status === 410) {
-          await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, subscription.id));
-          return;
+  const queue = [...subscriptions];
+
+  // El push web se envía con concurrencia limitada: con una oficina grande,
+  // lanzar cientos de peticiones a la vez agota sockets y memoria.
+  const workers = Array.from(
+    { length: Math.min(8, queue.length) },
+    async () => {
+      for (;;) {
+        const subscription = queue.shift();
+        if (!subscription) return;
+        if (!subscription.p256dh || !subscription.auth) continue;
+        try {
+          await sendNotification(
+            {
+              endpoint: subscription.endpoint,
+              keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+            },
+            body,
+            { TTL: 60 * 60 },
+          );
+          await db
+            .update(pushSubscriptions)
+            .set({ lastUsedAt: new Date(), failureCount: 0 })
+            .where(eq(pushSubscriptions.id, subscription.id));
+        } catch (error) {
+          const status = (error as { statusCode?: number }).statusCode;
+          if (status === 404 || status === 410) {
+            await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, subscription.id));
+            continue;
+          }
+          await db
+            .update(pushSubscriptions)
+            .set({ failureCount: 1, status: status && status >= 400 ? 'expired' : 'active' })
+            .where(eq(pushSubscriptions.id, subscription.id));
         }
-        await db
-          .update(pushSubscriptions)
-          .set({ failureCount: 1, status: status && status >= 400 ? 'expired' : 'active' })
-          .where(eq(pushSubscriptions.id, subscription.id));
       }
-    }),
+    },
   );
+
+  await Promise.all(workers);
 }
 
 function readServiceAccount(): Record<string, unknown> | null {
@@ -133,46 +144,51 @@ async function sendFcm(
 ): Promise<void> {
   if (tokens.length === 0 || !(await ensureFcm())) return;
 
-  try {
-    const { getMessaging } = await import('firebase-admin/messaging');
-    const result = await getMessaging().sendEachForMulticast({
-      tokens: tokens.map((token) => token.endpoint),
-      notification: { title: payload.title, body: payload.body },
-      data: {
-        type: payload.type,
-        ...(payload.messageId ? { messageId: payload.messageId } : {}),
-        ...(payload.documentId ? { documentId: payload.documentId } : {}),
-        url: payload.url,
-      },
-      android: {
-        priority: 'high',
-        notification: { channelId: 'sirpef_documentos' },
-      },
-    });
+  const { getMessaging } = await import('firebase-admin/messaging');
 
-    await Promise.all(
-      result.responses.map(async (response, index) => {
-        const token = tokens[index];
-        if (!token) return;
-        if (response.success) {
-          await db
-            .update(pushSubscriptions)
-            .set({ lastUsedAt: new Date(), failureCount: 0 })
-            .where(eq(pushSubscriptions.id, token.id));
-          return;
-        }
-        const code = response.error?.code ?? '';
-        if (
-          code === 'messaging/registration-token-not-registered' ||
-          code === 'messaging/invalid-registration-token' ||
-          code === 'messaging/invalid-argument'
-        ) {
-          await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, token.id));
-        }
-      }),
-    );
-  } catch (error) {
-    console.error('No se pudo enviar el push FCM:', error);
+  // FCM admite como máximo 500 tokens por llamada.
+  for (let offset = 0; offset < tokens.length; offset += 500) {
+    const batch = tokens.slice(offset, offset + 500);
+    try {
+      const result = await getMessaging().sendEachForMulticast({
+        tokens: batch.map((token) => token.endpoint),
+        notification: { title: payload.title, body: payload.body },
+        data: {
+          type: payload.type,
+          ...(payload.messageId ? { messageId: payload.messageId } : {}),
+          ...(payload.documentId ? { documentId: payload.documentId } : {}),
+          url: payload.url,
+        },
+        android: {
+          priority: 'high',
+          notification: { channelId: 'sirpef_documentos' },
+        },
+      });
+
+      await Promise.all(
+        result.responses.map(async (response, index) => {
+          const token = batch[index];
+          if (!token) return;
+          if (response.success) {
+            await db
+              .update(pushSubscriptions)
+              .set({ lastUsedAt: new Date(), failureCount: 0 })
+              .where(eq(pushSubscriptions.id, token.id));
+            return;
+          }
+          const code = response.error?.code ?? '';
+          if (
+            code === 'messaging/registration-token-not-registered' ||
+            code === 'messaging/invalid-registration-token' ||
+            code === 'messaging/invalid-argument'
+          ) {
+            await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, token.id));
+          }
+        }),
+      );
+    } catch (error) {
+      console.error('No se pudo enviar el push FCM:', error);
+    }
   }
 }
 
@@ -182,25 +198,30 @@ export async function sendPushToUsers(userIds: string[], payload: PushPayload): 
   if (unique.length === 0) return;
 
   try {
-    const rows = await db
-      .select({
-        id: pushSubscriptions.id,
-        platform: pushSubscriptions.platform,
-        endpoint: pushSubscriptions.endpoint,
-        p256dh: pushSubscriptions.p256dh,
-        auth: pushSubscriptions.auth,
-      })
-      .from(pushSubscriptions)
-      .where(
-        and(
-          inArray(pushSubscriptions.userId, unique),
-          eq(pushSubscriptions.status, 'active'),
-        ),
-      );
+    // 500 usuarios por consulta: mantiene el número de parámetros SQL bajo
+    // aunque el envío llegue al tope de destinatarios.
+    for (let offset = 0; offset < unique.length; offset += 500) {
+      const userIds = unique.slice(offset, offset + 500);
+      const rows = await db
+        .select({
+          id: pushSubscriptions.id,
+          platform: pushSubscriptions.platform,
+          endpoint: pushSubscriptions.endpoint,
+          p256dh: pushSubscriptions.p256dh,
+          auth: pushSubscriptions.auth,
+        })
+        .from(pushSubscriptions)
+        .where(
+          and(
+            inArray(pushSubscriptions.userId, userIds),
+            eq(pushSubscriptions.status, 'active'),
+          ),
+        );
 
-    const web = rows.filter((row) => row.platform === 'web');
-    const android = rows.filter((row) => row.platform === 'android');
-    await Promise.all([sendWebPush(web, payload), sendFcm(android, payload)]);
+      const web = rows.filter((row) => row.platform === 'web');
+      const android = rows.filter((row) => row.platform === 'android');
+      await Promise.all([sendWebPush(web, payload), sendFcm(android, payload)]);
+    }
   } catch (error) {
     // El push es accesorio: nunca debe romper la operación de origen.
     console.error('No se pudieron enviar las notificaciones push:', error);

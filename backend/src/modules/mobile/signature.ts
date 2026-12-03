@@ -20,6 +20,7 @@ import {
 import { env } from '../../env.js';
 import { assertDocumentDataComplete } from '../../lib/document-data.js';
 import { assertDocumentMutable } from '../../lib/access.js';
+import { assertPendingApprover } from '../../lib/approvers.js';
 import { logActivity } from '../../lib/activity.js';
 import type { AuthenticatedUser } from '../../lib/auth-guard.js';
 import { renderDocumentPdf } from '../../lib/document-pdf.js';
@@ -95,9 +96,11 @@ export async function hasSealedSignature(
 }
 
 /** Firma ya emitida para un desafío (idempotencia ante reintentos). */
-export async function findSealByChallenge(
-  challengeId: string,
-): Promise<SealSignatureResult | null> {
+export async function findSealByChallenge(input: {
+  challengeId: string;
+  userId: string;
+  messageId: string;
+}): Promise<SealSignatureResult | null> {
   const [existing] = await db
     .select({
       signature: documentSignatures,
@@ -108,7 +111,13 @@ export async function findSealByChallenge(
       signatureCertificates,
       eq(signatureCertificates.signatureId, documentSignatures.id),
     )
-    .where(eq(documentSignatures.challengeId, challengeId))
+    .where(
+      and(
+        eq(documentSignatures.challengeId, input.challengeId),
+        eq(documentSignatures.userId, input.userId),
+        eq(documentSignatures.messageId, input.messageId),
+      ),
+    )
     .limit(1);
 
   if (!existing) return null;
@@ -120,6 +129,24 @@ export async function findSealByChallenge(
   };
 }
 
+/** El desafío debe pertenecer al aprobador asignado del mensaje. */
+export function assertChallengeApprover(
+  challenge: Pick<typeof signatureChallenges.$inferSelect, 'approverId'>,
+  message: Pick<DocumentMessageRow, 'approverId'>,
+  userId: string,
+): void {
+  if (
+    challenge.approverId === null ||
+    challenge.approverId !== message.approverId ||
+    challenge.approverId !== userId
+  ) {
+    throw new AppError(
+      403,
+      'APPROVER_MISMATCH',
+      'Este desafío de firma no pertenece al responsable asignado del pendiente.',
+    );
+  }
+}
 /** Crea el desafío que la app firmará con la clave EC del dispositivo. */
 export async function createSignatureChallenge(input: {
   user: AuthenticatedUser;
@@ -141,14 +168,16 @@ export async function createSignatureChallenge(input: {
   // Caso de recuperación: ya se aprobó pero el aprobador nunca completó la
   // firma (por ejemplo, un fallo de red o un envío aprobado desde otro sitio).
   if (message.status === 'sent') {
-    if (message.approvedById !== input.user.sub) {
-      throw forbidden('Solo el aprobador puede firmar este documento');
+    if (message.approvedById !== input.user.sub || message.approverId !== input.user.sub) {
+      throw forbidden('Solo el aprobador asignado puede firmar este documento');
     }
     if (await hasSealedSignature(input.user.sub, input.documentId)) {
       throw conflict('Este documento ya está firmado por ti');
     }
   } else if (message.status !== 'pending_approval') {
     throw conflict('Este envío ya fue procesado');
+  } else {
+    await assertPendingApprover(input.user, message);
   }
 
   const [document] = await db
@@ -177,6 +206,7 @@ export async function createSignatureChallenge(input: {
       documentId: document.id,
       messageId: message.id,
       userId: input.user.sub,
+      approverId: message.approverId,
       version: document.version,
       contentSha256,
       nonce,
@@ -324,6 +354,7 @@ export async function validateSealContext(input: {
     .limit(1);
 
   if (!challenge) throw notFound('Desafío de firma no encontrado');
+  assertChallengeApprover(challenge, message, input.user.sub);
   if (challenge.userId !== input.user.sub) throw forbidden('El desafío pertenece a otro usuario');
   if (challenge.documentId !== document.id || challenge.messageId !== message.id) {
     throw badRequest('El desafío no corresponde a este documento');
@@ -600,7 +631,11 @@ export async function sealSignature(input: SealSignatureInput): Promise<SealSign
     throw forbidden('Solo el aprobador puede firmar este documento');
   }
 
-  const existing = await findSealByChallenge(input.challengeId);
+  const existing = await findSealByChallenge({
+    challengeId: input.challengeId,
+    userId: input.user.sub,
+    messageId: message.id,
+  });
   if (existing) return existing;
 
   const context = await validateSealContext({

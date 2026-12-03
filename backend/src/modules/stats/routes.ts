@@ -39,6 +39,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { authenticate } from '../../lib/auth-guard.js';
+import { pendingApproverCondition } from '../../lib/approvers.js';
 import { badRequest } from '../../lib/errors.js';
 import {
   listDocuments,
@@ -391,12 +392,10 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
       .select({ count: sql<number>`count(*)::int` })
       .from(documentMessages)
       .where(
-        user.role === 'admin'
-          ? eq(documentMessages.status, 'pending_approval')
-          : and(
-              eq(documentMessages.status, 'pending_approval'),
-              eq(documentMessages.senderId, user.sub),
-            ),
+        and(
+          eq(documentMessages.status, 'pending_approval'),
+          pendingApproverCondition(user),
+        ),
       );
 
     const approved = Number(approvalRow?.approved ?? 0);
@@ -491,7 +490,7 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
       return messageDetailPage(
         and(
           eq(documentMessages.status, 'pending_approval'),
-          user.role === 'admin' ? undefined : eq(documentMessages.senderId, user.sub),
+          pendingApproverCondition(user),
         ),
         'created',
         paging,

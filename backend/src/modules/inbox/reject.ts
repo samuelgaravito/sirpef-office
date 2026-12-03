@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { documentMessages, documents } from '../../db/schema.js';
 import { assertDocumentMutable } from '../../lib/access.js';
+import { assertPendingApprover } from '../../lib/approvers.js';
 import { logActivity } from '../../lib/activity.js';
 import type { AuthenticatedUser } from '../../lib/auth-guard.js';
 import { conflict, notFound } from '../../lib/errors.js';
@@ -40,6 +41,8 @@ export async function rejectMessage(input: RejectMessageInput): Promise<RejectMe
   if (message.status !== 'pending_approval') {
     throw conflict('Este envío ya fue procesado');
   }
+
+  await assertPendingApprover(user, message);
 
   const [document] = await db
     .select()

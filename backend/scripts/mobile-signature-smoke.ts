@@ -22,6 +22,7 @@ import {
   documentMessages,
   documents,
   mobileDevices,
+  officeSigners,
   refreshTokens,
   numberingSeries,
   signatureCertificates,
@@ -97,6 +98,12 @@ async function main(): Promise<void> {
     })
     .returning();
   if (!signer) throw new Error('No se pudo crear el firmante temporal');
+
+  await db.insert(officeSigners).values({
+    userId: signer.id,
+    kind: 'backup',
+    createdBy: signer.id,
+  });
 
   const token = await signAccessToken({
     sub: signer.id,
@@ -209,6 +216,9 @@ async function main(): Promise<void> {
         body: 'Aprueba y firma este documento de prueba.',
         status: 'pending_approval',
         documentVersion: 1,
+        approverId: signer.id,
+        assignedAt: new Date(),
+        assignmentSource: 'fallback',
       })
       .returning();
     if (!message) throw new Error('No se pudo crear el mensaje');

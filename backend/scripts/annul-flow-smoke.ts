@@ -8,6 +8,8 @@ import {
   documentShares,
   documentVersions,
   documents,
+  officeSigners,
+  offices,
   users,
 } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
@@ -169,6 +171,19 @@ async function main(): Promise<void> {
     throw new Error('No se pudieron crear los usuarios');
   }
 
+  const [office] = await db
+    .insert(offices)
+    .values({ name: `Oficina annul ${suffix}` })
+    .returning();
+  if (!office) throw new Error('No se pudo crear la oficina');
+  await db.update(users).set({ officeId: office.id }).where(eq(users.id, member.id));
+  await db.insert(officeSigners).values({
+    officeId: office.id,
+    userId: approverAdmin.id,
+    kind: 'office',
+    createdBy: approverAdmin.id,
+  });
+
   const temporaryUserIds = [member.id, otherAdmin.id, approverAdmin.id, recipient.id];
   const adminToken = await tokenFor(approverAdmin);
   const memberToken = await tokenFor(member);
@@ -209,6 +224,7 @@ async function main(): Promise<void> {
     const submitted = await call<{ id: string }>('/inbox', memberToken, 'POST', {
       documentId,
       recipientIds: [recipient.id],
+      approverId: approverAdmin.id,
       subject: 'Memo que se anulará',
       body: '',
       expectedVersion: version,
@@ -376,6 +392,7 @@ async function main(): Promise<void> {
       await db.delete(documentShares).where(inArray(documentShares.documentId, createdIds));
       await db.delete(documents).where(inArray(documents.id, createdIds));
     }
+    await db.delete(offices).where(eq(offices.id, office.id));
     await db.delete(users).where(inArray(users.id, temporaryUserIds));
     await sql.end();
   }

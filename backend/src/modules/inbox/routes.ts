@@ -9,9 +9,10 @@ import {
   designs,
   documentMessageRecipients,
   documentMessages,
-  documentShares,
   documentSignatures,
   documents,
+  messageApproverEvents,
+  offices,
   signatureCertificates,
   templates,
   users,
@@ -23,14 +24,21 @@ import {
   getExportAccess,
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
+import {
+  defaultApproverForSender,
+  pendingApproverCondition,
+  resolveApprover,
+} from '../../lib/approvers.js';
 import { assertDocumentDataComplete } from '../../lib/document-data.js';
 import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
 import { previewDocumentNumber } from '../../lib/counter.js';
+import { env } from '../../env.js';
 import { AppError, badRequest, conflict, forbidden, internal, notFound } from '../../lib/errors.js';
 import { saveVersion } from '../../lib/versions.js';
 import { activeEmergencyEdit, currentApproverId } from '../documents/emergency.js';
 import { toSummary } from '../documents/routes.js';
 import { publishDocumentEvent, publishInboxEvent } from '../realtime/events.js';
+import { resolveRecipients } from './recipients.js';
 
 /* ───────────────────────────── Esquemas ───────────────────────────── */
 
@@ -47,12 +55,38 @@ const listQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
 
-const createSchema = z.object({
+const createSchema = z
+  .object({
+    documentId: z.uuid(),
+    /** Selección individual y por oficina; el servidor las une y deduplica. */
+    recipientIds: z.array(z.uuid()).max(1_000).default([]),
+    officeIds: z.array(z.uuid()).max(1_000).default([]),
+    subject: z.string().trim().min(1).max(240),
+    body: z.string().max(5000).default(''),
+    expectedVersion: z.number().int().positive(),
+    /** Responsable de firma asignado (obligatorio, nunca el remitente). */
+    approverId: z.uuid(),
+  })
+  .refine(
+    (value) => value.recipientIds.length > 0 || value.officeIds.length > 0,
+    { message: 'Selecciona al menos un destinatario o una oficina', path: ['recipientIds'] },
+  );
+
+const previewSchema = z.object({
   documentId: z.uuid(),
-  recipientIds: z.array(z.uuid()).min(1).max(50),
-  subject: z.string().trim().min(1).max(240),
-  body: z.string().max(5000).default(''),
-  expectedVersion: z.number().int().positive(),
+  recipientIds: z.array(z.uuid()).max(1_000).default([]),
+  officeIds: z.array(z.uuid()).max(1_000).default([]),
+  /** Opcional: si falta, se propone el primer firmante disponible. */
+  approverId: z.uuid().optional(),
+});
+
+const cancelSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+
+const reassignSchema = z.object({
+  approverId: z.uuid(),
+  reason: z.string().trim().max(500).optional(),
 });
 
 const patchSchema = z
@@ -83,6 +117,9 @@ const messageColumns = () => ({
   readAt: documentMessageRecipients.readAt,
   archivedAt: documentMessageRecipients.archivedAt,
   recipientMessageId: documentMessageRecipients.messageId,
+  pendingApproverName: sql<string | null>`(
+    select u.name from users u where u.id = ${documentMessages.approverId}
+  )`,
 });
 
 const recipientJoin = (userId: string) =>
@@ -102,6 +139,7 @@ type MessageListRow = {
   readAt: Date | null;
   archivedAt: Date | null;
   recipientMessageId: string | null;
+  pendingApproverName: string | null;
 };
 
 function serializeMessage(row: MessageListRow, unread: boolean): InboxMessageSummary {
@@ -123,34 +161,8 @@ function serializeMessage(row: MessageListRow, unread: boolean): InboxMessageSum
     createdAt: row.message.createdAt.toISOString(),
     sentAt: row.message.sentAt?.toISOString() ?? null,
     approvedAt: row.message.approvedAt?.toISOString() ?? null,
+    pendingApproverName: row.message.status === 'pending_approval' ? row.pendingApproverName : null,
   };
-}
-
-/** Valida destinatarios activos, sin duplicados y, opcionalmente, sin el remitente. */
-async function validateRecipients(ids: string[], excludeUserId: string | null): Promise<string[]> {
-  const unique = [...new Set(ids)];
-  if (unique.length === 0) throw badRequest('Selecciona al menos un destinatario');
-  if (excludeUserId && unique.includes(excludeUserId)) {
-    throw badRequest('No puedes enviarte el documento a ti mismo');
-  }
-
-  const rows = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(inArray(users.id, unique), eq(users.isActive, true)));
-
-  if (rows.length !== unique.length) {
-    throw badRequest('Uno o más destinatarios no existen o están inactivos');
-  }
-  return unique;
-}
-
-async function activeAdminIds(): Promise<string[]> {
-  const rows = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(eq(users.role, 'admin'), eq(users.isActive, true)));
-  return rows.map((row) => row.id);
 }
 
 /* ─────────────────────────────── Rutas ─────────────────────────────── */
@@ -175,14 +187,16 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
         ),
       );
 
-    let pending = 0;
-    if (user.role === 'admin') {
-      const [pendingRow] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(documentMessages)
-        .where(eq(documentMessages.status, 'pending_approval'));
-      pending = Number(pendingRow?.count ?? 0);
-    }
+    const [pendingRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(documentMessages)
+      .where(
+        and(
+          eq(documentMessages.status, 'pending_approval'),
+          pendingApproverCondition(user),
+        ),
+      );
+    const pending = Number(pendingRow?.count ?? 0);
 
     // Resultados (aprobado/rechazado) que el remitente aún no ha visto. Se
     // excluyen los envíos directos que el propio remitente aprobó.
@@ -246,10 +260,6 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
     const user = await authenticate(request);
     const query = listQuery.parse(request.query);
 
-    if (query.scope === 'received' && user.role !== 'admin' && query.filter === 'pending') {
-      throw forbidden('Solo los administradores pueden ver los envíos pendientes');
-    }
-
     const isRecipient = sql`exists (
       select 1 from ${documentMessageRecipients}
       where ${documentMessageRecipients.messageId} = ${documentMessages.id}
@@ -261,13 +271,18 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       if (query.filter === 'sent') {
         where = and(eq(documentMessages.status, 'sent'), isRecipient);
       } else if (query.filter === 'pending') {
-        where = eq(documentMessages.status, 'pending_approval');
+        where = and(
+          eq(documentMessages.status, 'pending_approval'),
+          pendingApproverCondition(user),
+        );
       } else {
-        const receivedConditions = [and(eq(documentMessages.status, 'sent'), isRecipient)];
-        if (user.role === 'admin') {
-          receivedConditions.push(eq(documentMessages.status, 'pending_approval'));
-        }
-        where = or(...receivedConditions);
+        where = or(
+          and(eq(documentMessages.status, 'sent'), isRecipient),
+          and(
+            eq(documentMessages.status, 'pending_approval'),
+            pendingApproverCondition(user),
+          ),
+        );
       }
     } else if (query.scope === 'sent') {
       // "Enviados" reúne lo que envié y los memos que aprobé o rechacé,
@@ -379,12 +394,31 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
     const message = row.message;
     const isSender = message.senderId === user.sub;
     const isRecipient = Boolean(row.recipientMessageId);
-    const canApprove = user.role === 'admin' && message.status === 'pending_approval';
+    const isPending = message.status === 'pending_approval';
+    const canApprove = isPending && message.approverId === user.sub;
+    const canReassign =
+      isPending && (user.role === 'admin' || message.approverId === user.sub);
+    // Un pendiente legacy sin asignar solo se muestra a administradores y
+    // únicamente para reasignarlo: nunca para aprobarlo.
+    const legacyPendingVisible =
+      isPending && message.approverId === null && user.role === 'admin';
     const isApprover = message.approvedById !== null && message.approvedById === user.sub;
     const isAnnulled = message.status === 'cancelled' && message.annulledAt !== null;
     const canAnnul = isApprover && message.status === 'sent' && message.annulledAt === null;
 
-    if (!isSender && !isRecipient && !canApprove && !isApprover) {
+    if (
+      !isSender &&
+      !isRecipient &&
+      !canApprove &&
+      !legacyPendingVisible &&
+      !isApprover
+    ) {
+      throw notFound('Mensaje no encontrado');
+    }
+
+    // Un documento todavía pendiente solo lo ve el remitente y su aprobador;
+    // los destinatarios lo recibirán cuando se apruebe y envíe.
+    if (isPending && isRecipient && !isSender && !canApprove && !legacyPendingVisible) {
       throw notFound('Mensaje no encontrado');
     }
 
@@ -429,24 +463,16 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
 
     if (!docRow) throw notFound('Documento no encontrado');
 
-    // El jefe puede abrir una solicitud pendiente aunque aún no tuviera el
-    // documento compartido; se le concede acceso de editor para revisarlo.
+    // El acceso del aprobador es dinámico (`getDocumentAccess`): no se crea
+    // ningún `document_share` al abrir la solicitud. Un administrador que
+    // solo está viendo un pendiente legacy sin asignar recibe permiso de
+    // lectura local para poder llegar al botón de reasignar.
     let permission: 'owner' | 'editor' | 'viewer';
     try {
       permission = (await getDocumentAccess(user.sub, message.documentId)).permission;
     } catch (error) {
-      // El revisor puede abrir la solicitud aunque no tuviera el documento
-      // compartido; el aprobador conserva el acceso para poder anularlo.
-      if (!canApprove && !isApprover) throw error;
-      await db
-        .insert(documentShares)
-        .values({
-          documentId: message.documentId,
-          userId: user.sub,
-          permission: 'editor',
-        })
-        .onConflictDoNothing();
-      permission = 'editor';
+      if (!legacyPendingVisible) throw error;
+      permission = 'viewer';
     }
 
     let approvedByName: string | null = null;
@@ -467,6 +493,9 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
         status: documentMessages.status,
         subject: documentMessages.subject,
         senderName: users.name,
+        approverName: sql<string | null>`(
+          select u.name from users u where u.id = ${documentMessages.approverId}
+        )`,
       })
       .from(documentMessages)
       .innerJoin(users, eq(users.id, documentMessages.senderId))
@@ -474,9 +503,20 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
         and(
           eq(documentMessages.documentId, message.documentId),
           eq(documentMessages.status, 'pending_approval'),
+          pendingApproverCondition(user),
         ),
       )
       .limit(1);
+
+    const pendingApprover = isPending && message.approverId
+      ? (
+          await db
+            .select({ id: users.id, name: users.name })
+            .from(users)
+            .where(eq(users.id, message.approverId))
+            .limit(1)
+        )[0] ?? null
+      : null;
 
     const isResultUnread =
       isSender &&
@@ -574,6 +614,9 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       canExport: exportAccess.allowed,
       exportAccess,
       canApprove,
+      canReassign,
+      canCancel: isSender && isPending,
+      pendingApprover,
       canAnnul,
       canEmergencyEdit,
       emergencyEdit: openEmergencyEdit
@@ -605,13 +648,42 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * Crea un envío. Un miembro lo deja pendiente de aprobación; un
-   * administrador lo envía directamente.
+   * Calcula los destinatarios finales y el aprobador propuesto sin crear el
+   * envío. Usa exactamente la misma resolución que `POST /inbox`.
+   */
+  app.post('/preview', async (request) => {
+    const user = await authenticate(request);
+    const body = previewSchema.parse(request.body);
+
+    await assertDocument(user.sub, body.documentId, 'editor');
+
+    const resolution = await resolveRecipients({
+      senderId: user.sub,
+      recipientIds: body.recipientIds,
+      officeIds: body.officeIds,
+      limit: env.INBOX_MAX_RECIPIENTS,
+    });
+
+    const approver = body.approverId
+      ? await resolveApprover(user, body.approverId)
+      : await defaultApproverForSender(user);
+
+    return {
+      recipientCount: resolution.recipientIds.length,
+      offices: resolution.offices,
+      excluded: resolution.excluded,
+      approver,
+      overLimit: resolution.overLimit,
+    };
+  });
+
+  /**
+   * Crea un envío pendiente de aprobación. El responsable de firma es
+   * obligatorio y se guarda como foto del mensaje.
    */
   app.post('/', async (request, reply) => {
     const user = await authenticate(request);
     const body = createSchema.parse(request.body);
-    const recipientIds = await validateRecipients(body.recipientIds, user.sub);
 
     const { document } = await assertDocument(user.sub, body.documentId, 'editor');
     assertDocumentMutable(document);
@@ -622,6 +694,39 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
         currentVersion: document.version,
       });
     }
+
+    const resolution = await resolveRecipients({
+      senderId: user.sub,
+      recipientIds: body.recipientIds,
+      officeIds: body.officeIds,
+      limit: env.INBOX_MAX_RECIPIENTS,
+    });
+
+    if (resolution.recipientIds.length === 0) {
+      throw badRequest(
+        'No hay destinatarios válidos: todos están inactivos o te incluyen a ti mismo',
+        { field: 'recipientIds' },
+      );
+    }
+    if (resolution.overLimit) {
+      throw badRequest(
+        `El envío tiene ${resolution.recipientIds.length} destinatarios y el máximo es ${env.INBOX_MAX_RECIPIENTS}. Quita personas u oficinas del envío.`,
+        { field: 'recipientIds' },
+      );
+    }
+
+    const approver = await resolveApprover(user, body.approverId);
+
+    const [senderRow] = await db
+      .select({ officeId: users.officeId, officeName: offices.name })
+      .from(users)
+      .leftJoin(offices, eq(offices.id, users.officeId))
+      .where(eq(users.id, user.sub))
+      .limit(1);
+
+    const senderOfficeId = senderRow?.officeId ?? null;
+    const senderOfficeName = senderRow?.officeName ?? null;
+    const assignmentSource = approver.kind === 'backup' ? 'fallback' : 'sender';
 
     const [pending] = await db
       .select({ id: documentMessages.id })
@@ -640,7 +745,7 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
 
     const now = new Date();
     let messageId = '';
-    let adminIds: string[] = [];
+    let recipientIds = resolution.recipientIds;
 
     await db.transaction(async (tx) => {
       const [message] = await tx
@@ -655,48 +760,52 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
           approvedById: null,
           approvedAt: null,
           sentAt: null,
+          approverId: approver.id,
+          senderOfficeId,
+          senderOfficeName,
+          assignedAt: now,
+          assignmentSource,
         })
         .returning();
 
       if (!message) throw internal('MESSAGE_CREATE_FAILED', 'No se pudo crear el mensaje');
 
       messageId = message.id;
+      recipientIds = resolution.recipientIds;
 
       await tx
         .insert(documentMessageRecipients)
         .values(recipientIds.map((userId) => ({ messageId: message.id, userId })));
 
+      await tx.insert(messageApproverEvents).values({
+        messageId: message.id,
+        fromUserId: null,
+        toUserId: approver.id,
+        actorId: user.sub,
+        action: 'assigned',
+        reason: null,
+      });
+
       await tx
         .update(documents)
         .set({ status: 'in_review', updatedAt: now })
         .where(eq(documents.id, document.id));
-
-      adminIds = await activeAdminIds();
-      if (adminIds.length > 0) {
-        await tx
-          .insert(documentShares)
-          .values(
-            adminIds.map((userId) => ({
-              documentId: document.id,
-              userId,
-              permission: 'editor' as const,
-            })),
-          )
-          .onConflictDoNothing();
-      }
     });
 
     await logActivity(user.sub, 'document', document.id, 'submitted', {
       messageId,
       recipientIds,
+      approverId: approver.id,
+      senderOfficeId,
     });
     // Guarda la versión exacta que se envió a revisión para poder compararla
     // con los cambios posteriores desde el editor.
     await saveVersion(document.id, user.sub, 'manual', 'Enviado a aprobación');
-    // El aviso va a los administradores: son los que pueden aprobarlo.
+    // Solo el responsable asignado recibe el aviso: ningún otro administrador
+    // ve el pendiente ni puede firmarlo.
     await publishInboxEvent({
       type: 'inbox.message.pending',
-      userIds: adminIds,
+      userIds: [approver.id],
       messageId,
       documentId: document.id,
       documentTitle: document.title,
@@ -722,7 +831,239 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       id: messageId,
       status: 'pending_approval',
       docNumber: null,
+      approverId: approver.id,
+      recipientCount: recipientIds.length,
     });
+  });
+
+  /** El remitente cancela su envío pendiente y el documento vuelve a borrador. */
+  app.post('/:id/cancel', async (request) => {
+    const user = await authenticate(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const body = cancelSchema.parse(request.body ?? {});
+
+    const result = await db.transaction(async (tx) => {
+      const [message] = await tx
+        .select()
+        .from(documentMessages)
+        .where(eq(documentMessages.id, id))
+        .for('update')
+        .limit(1);
+
+      if (!message) throw notFound('Mensaje no encontrado');
+      if (message.senderId !== user.sub) {
+        throw forbidden('Solo el remitente puede cancelar este envío');
+      }
+      if (message.status !== 'pending_approval') {
+        throw conflict('Solo se puede cancelar un envío pendiente de aprobación');
+      }
+
+      const [document] = await tx
+        .select()
+        .from(documents)
+        .where(eq(documents.id, message.documentId))
+        .for('update')
+        .limit(1);
+
+      if (!document || document.deletedAt) throw notFound('Documento no encontrado');
+
+      const now = new Date();
+      await tx
+        .update(documentMessages)
+        .set({
+          status: 'cancelled',
+          cancelledBy: user.sub,
+          cancelledAt: now,
+          cancelReason: body.reason ?? null,
+          updatedAt: now,
+        })
+        .where(eq(documentMessages.id, message.id));
+
+      await tx
+        .update(documents)
+        .set({
+          status: 'draft',
+          docNumber: null,
+          numberingPrefix: null,
+          numberingYear: null,
+          numberingValue: null,
+          numberingSeriesId: null,
+          lockedAt: null,
+          lockedBy: null,
+          emergencyEditOpen: false,
+          updatedAt: now,
+        })
+        .where(eq(documents.id, document.id));
+
+      await tx.insert(messageApproverEvents).values({
+        messageId: message.id,
+        fromUserId: message.approverId,
+        toUserId: null,
+        actorId: user.sub,
+        action: 'cancelled',
+        reason: body.reason ?? null,
+      });
+
+      return {
+        message,
+        document,
+        approverId: message.approverId,
+        now,
+      };
+    });
+
+    await logActivity(user.sub, 'document', result.document.id, 'cancelled', {
+      messageId: result.message.id,
+      reason: body.reason ?? null,
+      approverId: result.approverId,
+    });
+
+    await publishInboxEvent({
+      type: 'inbox.message.cancelled',
+      userIds: result.approverId ? [result.approverId] : [],
+      messageId: result.message.id,
+      documentId: result.document.id,
+      documentTitle: result.document.title,
+      subject: result.message.subject,
+      actorId: user.sub,
+      actorName: user.name,
+      status: 'cancelled',
+    });
+
+    await publishDocumentEvent({
+      type: 'document.updated',
+      documentId: result.document.id,
+      documentTitle: result.document.title,
+      actorId: user.sub,
+      actorName: user.name,
+      version: result.document.version,
+      updatedAt: result.now.toISOString(),
+      change: 'status',
+      status: 'draft',
+    });
+
+    return {
+      ok: true,
+      id: result.message.id,
+      status: 'cancelled',
+      documentStatus: 'draft',
+      docNumber: result.document.docNumber,
+    };
+  });
+
+  /** Un admin o el aprobador actual reasigna el pendiente a otro firmante. */
+  app.post('/:id/reassign', async (request) => {
+    const user = await authenticate(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const body = reassignSchema.parse(request.body);
+
+    const result = await db.transaction(async (tx) => {
+      const [message] = await tx
+        .select()
+        .from(documentMessages)
+        .where(eq(documentMessages.id, id))
+        .for('update')
+        .limit(1);
+
+      if (!message) throw notFound('Mensaje no encontrado');
+      if (message.status !== 'pending_approval') {
+        throw conflict('Solo se puede reasignar un envío pendiente de aprobación');
+      }
+      if (user.role !== 'admin' && message.approverId !== user.sub) {
+        throw forbidden('Solo un administrador o el aprobador actual puede reasignar el pendiente');
+      }
+      if (body.approverId === message.approverId) {
+        throw conflict('El pendiente ya está asignado a ese responsable');
+      }
+
+      const approver = await resolveApprover({ sub: message.senderId }, body.approverId);
+
+      const [sender] = await tx
+        .select({ officeId: users.officeId, officeName: offices.name })
+        .from(users)
+        .leftJoin(offices, eq(offices.id, users.officeId))
+        .where(eq(users.id, message.senderId))
+        .limit(1);
+
+      const now = new Date();
+      const senderOfficeId = message.senderOfficeId ?? sender?.officeId ?? null;
+      const senderOfficeName =
+        message.senderOfficeName ?? sender?.officeName ?? null;
+
+      await tx
+        .update(documentMessages)
+        .set({
+          approverId: approver.id,
+          assignedAt: now,
+          assignmentSource: 'reassign',
+          senderOfficeId,
+          senderOfficeName,
+          updatedAt: now,
+        })
+        .where(eq(documentMessages.id, message.id));
+
+      await tx.insert(messageApproverEvents).values({
+        messageId: message.id,
+        fromUserId: message.approverId,
+        toUserId: approver.id,
+        actorId: user.sub,
+        action: 'reassigned',
+        reason: body.reason ?? null,
+      });
+
+      return {
+        message,
+        documentId: message.documentId,
+        previousApproverId: message.approverId,
+        approver,
+        now,
+      };
+    });
+
+    const [document] = await db
+      .select({ title: documents.title })
+      .from(documents)
+      .where(eq(documents.id, result.documentId))
+      .limit(1);
+
+    await logActivity(user.sub, 'document', result.documentId, 'reassigned', {
+      messageId: result.message.id,
+      fromUserId: result.previousApproverId,
+      toUserId: result.approver.id,
+      reason: body.reason ?? null,
+    });
+
+    await publishInboxEvent({
+      type: 'inbox.message.pending',
+      userIds: [result.approver.id],
+      messageId: result.message.id,
+      documentId: result.documentId,
+      documentTitle: document?.title ?? result.message.subject,
+      subject: result.message.subject,
+      actorId: user.sub,
+      actorName: user.name,
+      status: 'pending_approval',
+    });
+    if (result.previousApproverId) {
+      await publishInboxEvent({
+        type: 'inbox.message.reviewed',
+        userIds: [result.previousApproverId],
+        messageId: result.message.id,
+        documentId: result.documentId,
+        documentTitle: document?.title ?? result.message.subject,
+        subject: result.message.subject,
+        actorId: user.sub,
+        actorName: user.name,
+        status: 'pending_approval',
+      });
+    }
+
+    return {
+      ok: true,
+      id: result.message.id,
+      approverId: result.approver.id,
+      previousApproverId: result.previousApproverId,
+    };
   });
 
   /** Decisión deshabilitada en la web: solo la app móvil puede aprobar. */

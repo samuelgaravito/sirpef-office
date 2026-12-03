@@ -24,6 +24,10 @@ import {
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
 import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
+import {
+  getUserCapabilities,
+  pendingApproverCondition,
+} from '../../lib/approvers.js';
 import { renderDocumentPdf } from '../../lib/document-pdf.js';
 import { env } from '../../env.js';
 import {
@@ -247,9 +251,13 @@ function searchFilter(q: string | undefined) {
     : undefined;
 }
 
-function pendingFilter(q: string | undefined) {
+function pendingFilter(
+  user: { sub: string; role: string },
+  q: string | undefined,
+) {
   return and(
     eq(documentMessages.status, 'pending_approval'),
+    pendingApproverCondition(user),
     isNull(documents.deletedAt),
     searchFilter(q),
   );
@@ -389,14 +397,11 @@ async function countReceived(userId: string, q: string | undefined): Promise<num
 }
 
 async function listPending(
-  userId: string,
-  isAdmin: boolean,
+  user: { sub: string; role: string },
   q: string | undefined,
   limit: number,
   offset: number,
 ): Promise<MobileDocument[]> {
-  if (!isAdmin) return [];
-
   const rows = await db
     .select({
       id: documentMessages.id,
@@ -413,30 +418,33 @@ async function listPending(
       approvedById: documentMessages.approvedById,
       annulledAt: documentMessages.annulledAt,
       annulledReason: documentMessages.annulledReason,
-      certificateSerial: signedSubquery(userId),
-      signedAt: signedAtSubquery(userId),
+      approverId: documentMessages.approverId,
+      certificateSerial: signedSubquery(user.sub),
+      signedAt: signedAtSubquery(user.sub),
     })
     .from(documentMessages)
     .innerJoin(documents, eq(documents.id, documentMessages.documentId))
     .innerJoin(users, eq(users.id, documentMessages.senderId))
-    .where(pendingFilter(q))
+    .where(pendingFilter(user, q))
     .orderBy(desc(documentMessages.createdAt))
     .limit(limit)
     .offset(offset);
 
-  return rows.map((row) => toMobileDocument(row, true, userId));
+  return rows.map((row) =>
+    toMobileDocument(row, row.approverId === user.sub, user.sub),
+  );
 }
 
-async function countPending(isAdmin: boolean, q: string | undefined): Promise<number> {
-  // Igual que `listPending`: un miembro sin rol de administrador no ve pendientes.
-  if (!isAdmin) return 0;
-
+async function countPending(
+  user: { sub: string; role: string },
+  q: string | undefined,
+): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(documentMessages)
     .innerJoin(documents, eq(documents.id, documentMessages.documentId))
     .innerJoin(users, eq(users.id, documentMessages.senderId))
-    .where(pendingFilter(q));
+    .where(pendingFilter(user, q));
 
   return Number(row?.count ?? 0);
 }
@@ -617,7 +625,12 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     const [pendingRow] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(documentMessages)
-      .where(eq(documentMessages.status, 'pending_approval'));
+      .where(
+        and(
+          eq(documentMessages.status, 'pending_approval'),
+          pendingApproverCondition(auth),
+        ),
+      );
 
     const [signedRow] = await db
       .select({ count: sql<number>`count(*)::int` })
@@ -639,18 +652,24 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
         ),
       );
 
+    const capabilities = await getUserCapabilities(auth.sub);
+
     return {
       user: toPublicUser(row),
       counts: {
-        pending: auth.role === 'admin' ? Number(pendingRow?.count ?? 0) : 0,
+        pending: Number(pendingRow?.count ?? 0),
         needsSignature: await countNeedsSignature(auth.sub, undefined),
         received: await countReceived(auth.sub, undefined),
         signed: Number(signedRow?.count ?? 0),
         sent: Number(sentRow?.count ?? 0),
       },
       capabilities: {
-        signApproval: auth.role === 'admin',
+        signApproval: capabilities.canSign,
         deviceBinding: true,
+        office: capabilities.office,
+        isOfficeSigner: capabilities.isOfficeSigner,
+        isBackupSigner: capabilities.isBackupSigner,
+        canApprovePending: capabilities.canApprovePending,
       },
       serverTime: new Date().toISOString(),
     };
@@ -662,12 +681,11 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     const query = listQuery.parse(request.query);
     const limit = query.pageSize;
     const offset = (query.page - 1) * limit;
-    const isAdmin = auth.role === 'admin';
 
     if (query.scope === 'pending') {
       const [items, total] = await Promise.all([
-        listPending(auth.sub, isAdmin, query.q, limit, offset),
-        countPending(isAdmin, query.q),
+        listPending(auth, query.q, limit, offset),
+        countPending(auth, query.q),
       ]);
       return { items, page: query.page, pageSize: limit, total };
     }
@@ -703,7 +721,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     // «Todos» concatena pendientes, recibidos y enviados. La ventana se
     // reparte en ese orden para que las páginas numeradas cuadren.
     const [pendingTotal, receivedTotal, sentTotal] = await Promise.all([
-      countPending(isAdmin, query.q),
+      countPending(auth, query.q),
       countReceived(auth.sub, query.q),
       countSent(auth.sub, query.q),
     ]);
@@ -716,7 +734,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
     const [pending, received, sent] = await Promise.all([
       pendingLimit > 0
-        ? listPending(auth.sub, isAdmin, query.q, pendingLimit, pendingOffset)
+        ? listPending(auth, query.q, pendingLimit, pendingOffset)
         : Promise.resolve([] as MobileDocument[]),
       receivedLimit > 0
         ? listReceived(auth.sub, query.q, receivedLimit, receivedOffset)

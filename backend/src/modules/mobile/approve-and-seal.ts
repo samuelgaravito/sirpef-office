@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 
 import { db } from '../../db/index.js';
-import { documentMessages, documents } from '../../db/schema.js';
+import {
+  documentMessages,
+  documents,
+  signatureChallenges,
+} from '../../db/schema.js';
 import { logActivity } from '../../lib/activity.js';
 import type { AuthenticatedUser } from '../../lib/auth-guard.js';
 import { conflict, notFound } from '../../lib/errors.js';
@@ -14,6 +18,7 @@ import {
   type ApproveInTxResult,
 } from '../inbox/approve.js';
 import {
+  assertChallengeApprover,
   findSealByChallenge,
   removeSealFiles,
   sealCore,
@@ -64,9 +69,25 @@ export async function approveAndSeal(input: ApproveAndSealInput): Promise<Approv
 
   if (!message) throw notFound('Mensaje no encontrado');
 
+  // El desafío debe ser del aprobador asignado del mensaje: se comprueba
+  // antes del atajo de idempotencia para que un desafío ajeno nunca devuelva
+  // un certificado ya emitido.
+  const [challenge] = await db
+    .select()
+    .from(signatureChallenges)
+    .where(eq(signatureChallenges.id, input.challengeId))
+    .limit(1);
+  if (challenge) {
+    assertChallengeApprover(challenge, message, input.user.sub);
+  }
+
   // Reintento tras una respuesta perdida: si el desafío ya tiene certificado,
   // se devuelve el mismo resultado sin volver a aprobar ni firmar.
-  const existingSeal = await findSealByChallenge(input.challengeId);
+  const existingSeal = await findSealByChallenge({
+    challengeId: input.challengeId,
+    userId: input.user.sub,
+    messageId: message.id,
+  });
   if (existingSeal) {
     const [document] = await db
       .select()

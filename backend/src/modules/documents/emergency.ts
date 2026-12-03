@@ -8,6 +8,7 @@ import {
   documentMessages,
   documentSignatures,
   documents,
+  messageApproverEvents,
   signatureCertificates,
   type DocumentRow,
 } from '../../db/schema.js';
@@ -403,10 +404,24 @@ export async function finishEmergencyEdit(input: {
       documentVersion: document.version,
       allowSenderEdit: false,
       allowSenderExport: original?.allowSenderExport ?? false,
+      approverId: input.user.sub,
+      senderOfficeId: original?.senderOfficeId ?? null,
+      senderOfficeName: original?.senderOfficeName ?? null,
+      assignedAt: now,
+      assignmentSource: 'emergency',
     })
     .returning();
 
   if (!message) throw conflict('No se pudo crear la revisión de emergencia');
+
+  await db.insert(messageApproverEvents).values({
+    messageId: message.id,
+    fromUserId: original?.approverId ?? null,
+    toUserId: input.user.sub,
+    actorId: input.user.sub,
+    action: 'assigned',
+    reason: 'Revisión de emergencia',
+  });
 
   if (recipients.length > 0) {
     await db

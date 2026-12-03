@@ -51,6 +51,7 @@ import {
   isDocumentLocked,
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
+import { pendingApproverCondition } from '../../lib/approvers.js';
 import { authenticate } from '../../lib/auth-guard.js';
 import {
   numberingPreviewsFor,
@@ -157,17 +158,16 @@ async function assertNoPendingSend(documentId: string): Promise<void> {
 }
 
 /**
- * El remitente no puede seguir editando mientras el jefe revisa el envío.
- * El administrador aprobador sí puede corregir antes de aprobar o rechazar.
+ * Un envío pendiente bloquea la edición del remitente. Solo el responsable
+ * asignado puede corregir el documento antes de firmarlo; ningún otro
+ * administrador hereda ese permiso.
  */
 async function assertNoPendingEdit(
-  user: { role: string },
+  user: { sub: string; role: string },
   documentId: string,
 ): Promise<void> {
-  if (user.role === 'admin') return;
-
   const [pending] = await db
-    .select({ id: documentMessages.id })
+    .select({ id: documentMessages.id, approverId: documentMessages.approverId })
     .from(documentMessages)
     .where(
       and(
@@ -177,11 +177,12 @@ async function assertNoPendingEdit(
     )
     .limit(1);
 
-  if (pending) {
-    throw locked(
-      'El documento está pendiente de aprobación y no se puede editar hasta que el jefe lo revise. Puedes cancelar el envío desde la bandeja.',
-    );
-  }
+  if (!pending) return;
+  if (pending.approverId === user.sub) return;
+
+  throw locked(
+    'El documento está pendiente de aprobación y solo el responsable asignado puede editarlo. Puedes cancelar el envío desde la bandeja.',
+  );
 }
 
 /* ──────────────────────────── Serialización ─────────────────────────── */
@@ -456,6 +457,9 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
         status: documentMessages.status,
         subject: documentMessages.subject,
         senderName: users.name,
+        approverName: sql<string | null>`(
+          select u.name from users u where u.id = ${documentMessages.approverId}
+        )`,
       })
       .from(documentMessages)
       .innerJoin(users, eq(users.id, documentMessages.senderId))
@@ -463,6 +467,10 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
         and(
           eq(documentMessages.documentId, id),
           eq(documentMessages.status, 'pending_approval'),
+          or(
+            pendingApproverCondition(user),
+            eq(documentMessages.senderId, user.sub),
+          ),
         ),
       )
       .orderBy(desc(documentMessages.createdAt))

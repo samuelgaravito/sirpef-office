@@ -7,6 +7,8 @@ import {
   documentShares,
   documentVersions,
   documents,
+  officeSigners,
+  offices,
   users,
 } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
@@ -69,6 +71,22 @@ async function main(): Promise<void> {
     .returning();
 
   const temporaryMemberId: string | null = member?.id ?? null;
+  const [office] = await db
+    .insert(offices)
+    .values({ name: `Oficina smoke ${Date.now()}` })
+    .returning();
+  const temporaryOfficeId: string | null = office?.id ?? null;
+  if (member && office) {
+    await db.update(users).set({ officeId: office.id }).where(eq(users.id, member.id));
+    if (admin) {
+      await db.insert(officeSigners).values({
+        officeId: office.id,
+        userId: admin.id,
+        kind: 'office',
+        createdBy: admin.id,
+      });
+    }
+  }
 
   if (!admin || !member) throw new Error('Se necesitan un admin y un member activos');
 
@@ -130,6 +148,7 @@ async function main(): Promise<void> {
     const submitted = await call<{ id: string; status: string }>('/inbox', memberToken, 'POST', {
       documentId,
       recipientIds: [admin.id],
+      approverId: admin.id,
       subject: 'Prueba de envío',
       body: 'Adjunto el memo para revisión.',
       expectedVersion: version,
@@ -358,6 +377,7 @@ async function main(): Promise<void> {
     const submittedExport = await call<{ id: string }>('/inbox', memberToken, 'POST', {
       documentId: documentIdExport,
       recipientIds: [admin.id],
+      approverId: admin.id,
       subject: 'Prueba de exportación autorizada',
       body: '',
       expectedVersion: createdExport.body.document.version,
@@ -415,6 +435,7 @@ async function main(): Promise<void> {
     const submitted2 = await call<{ id: string }>('/inbox', memberToken, 'POST', {
       documentId: documentId2,
       recipientIds: [admin.id],
+      approverId: admin.id,
       subject: 'Prueba de rechazo',
       body: '',
       expectedVersion: created2.body.document.version,
@@ -535,6 +556,7 @@ async function main(): Promise<void> {
     const submitted3 = await call<{ id: string }>('/inbox', memberToken, 'POST', {
       documentId: documentId3,
       recipientIds: [admin.id],
+      approverId: admin.id,
       subject: 'Prueba de rechazo definitivo',
       body: '',
       expectedVersion: created3.body.document.version,
@@ -628,6 +650,9 @@ async function main(): Promise<void> {
     }
     if (temporaryMemberId) {
       await db.delete(users).where(eq(users.id, temporaryMemberId));
+    }
+    if (temporaryOfficeId) {
+      await db.delete(offices).where(eq(offices.id, temporaryOfficeId));
     }
     await sql.end();
   }

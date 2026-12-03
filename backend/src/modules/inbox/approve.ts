@@ -13,6 +13,7 @@ import {
 import { assertDocumentDataComplete } from '../../lib/document-data.js';
 import { assertDocumentMutable } from '../../lib/access.js';
 import type { AuthenticatedUser } from '../../lib/auth-guard.js';
+import { assertPendingApprover } from '../../lib/approvers.js';
 import { logActivity } from '../../lib/activity.js';
 import { numberDocumentInTx } from '../../lib/counter.js';
 import type { DbExecutor } from '../../lib/numbering.js';
@@ -77,6 +78,10 @@ export async function approveInTx(
   if (message.status !== 'pending_approval') {
     throw conflict('Este envío ya fue procesado');
   }
+
+  // Dentro de la misma transacción y tras el FOR UPDATE: evita que un cambio
+  // de designación u oficina ocurrido justo antes se cuele en la aprobación.
+  await assertPendingApprover(user, message, tx);
 
   const [document] = await tx
     .select()
