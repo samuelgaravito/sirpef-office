@@ -85,7 +85,9 @@ const exportUnlockSchema = z.object({
 });
 
 const approveAndSignSchema = signatureSchema.extend({
-  expectedVersion: z.number().int().positive(),
+  // Compatibilidad: la versión real la manda el desafío. Los clientes nuevos
+  // pueden omitirla; los antiguos pueden seguir enviándola.
+  expectedVersion: z.number().int().positive().optional(),
   subject: z.string().trim().min(1).max(240).optional(),
   body: z.string().max(5_000).optional(),
   allowSenderExport: z.boolean().default(false),
@@ -349,7 +351,11 @@ async function listReceived(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -407,7 +413,11 @@ async function listPending(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -457,7 +467,11 @@ async function listSent(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -504,7 +518,11 @@ async function listNeedsSignature(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -551,7 +569,11 @@ async function listSigned(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,

@@ -1661,7 +1661,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 val response = container.sirpefApi.approveAndSign(
                     messageId = pending.document.id,
                     body = ApproveAndSignRequest(
-                        expectedVersion = pending.document.version,
+                        // El desafío es la fuente de verdad: trae la versión real del
+                        // documento aunque el aprobador lo haya corregido tras enviarlo.
+                        expectedVersion = pending.challenge.version,
                         challengeId = pending.challenge.challengeId,
                         signaturePng = pending.capture.base64,
                         strokes = pending.capture.strokes,
