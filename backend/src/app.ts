@@ -14,6 +14,7 @@ import { conversationRoutes } from './modules/ai/conversations.js';
 import { aiNodeRoutes } from './modules/ai/nodes/routes.js';
 import { designRoutes } from './modules/designs/routes.js';
 import { documentRoutes } from './modules/documents/routes.js';
+import { layoutRoutes } from './modules/documents/layout-routes.js';
 import { exportRoutes } from './modules/exports/routes.js';
 import { inboxRoutes } from './modules/inbox/routes.js';
 import { menuRoutes } from './modules/menus/routes.js';
@@ -97,6 +98,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(numberingRoutes, { prefix: '/api/numbering' });
   await app.register(designRoutes, { prefix: '/api/designs' });
   await app.register(documentRoutes, { prefix: '/api/documents' });
+  await app.register(layoutRoutes, { prefix: '/api' });
   await app.register(exportRoutes, { prefix: '/api/documents' });
   await app.register(inboxRoutes, { prefix: '/api/inbox' });
   await app.register(mobileRoutes, { prefix: '/api' });

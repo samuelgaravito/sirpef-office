@@ -7,8 +7,17 @@ import {
   setPaginationDecorations,
 } from '@/lib/pagination/extension';
 import { measurePageGeometry } from '@/lib/pagination/geometry';
-import { buildPaginationLayout, DEFAULT_PAGE_GAP_PX } from '@/lib/pagination/layout';
-import type { PageBreakLayout, PageSlice, PaginationLayout } from '@/lib/pagination/layout';
+import {
+  buildPaginationLayout,
+  buildServerPaginationLayout,
+  DEFAULT_PAGE_GAP_PX,
+} from '@/lib/pagination/layout';
+import type {
+  PageBreakLayout,
+  PageSlice,
+  PaginationLayout,
+  ServerLayoutState,
+} from '@/lib/pagination/layout';
 
 export interface UseDocumentPaginationOptions {
   editor: Ref<Editor | null | undefined> | ComputedRef<Editor | null | undefined>;
@@ -17,6 +26,11 @@ export interface UseDocumentPaginationOptions {
   sheet: Ref<HTMLElement | null>;
   /** Alto físico de la página en píxeles CSS. */
   pageHeightPx: Ref<number> | ComputedRef<number>;
+  /**
+   * Layout medido por el servidor. Mientras sea `supported`, manda sobre el
+   * motor local; si falta, falla o no puede partir tablas, se usa el local.
+   */
+  serverLayout?: Ref<ServerLayoutState | null> | ComputedRef<ServerLayoutState | null>;
   gapPx?: number;
   /** Retardo de estabilización tras una edición. */
   debounceMs?: number;
@@ -139,11 +153,16 @@ export function useDocumentPagination(options: UseDocumentPaginationOptions) {
     const geometry = measurePageGeometry(sheet, options.pageHeightPx.value);
     if (geometry.capacityPx < 48) return;
 
-    const next = buildPaginationLayout(editor, geometry, {
+    const server = options.serverLayout?.value ?? null;
+    const buildOptions = {
       gapPx,
       hysteresisPx,
       previousBreaks: appliedBreaks,
-    });
+    };
+    const next =
+      server?.supported
+        ? buildServerPaginationLayout(editor, geometry, server.layout, buildOptions)
+        : buildPaginationLayout(editor, geometry, buildOptions);
 
     const sameBreaks =
       appliedBreaks.length === next.breaks.length &&
@@ -162,6 +181,7 @@ export function useDocumentPagination(options: UseDocumentPaginationOptions) {
         const candidate = next.pages[index];
         return (
           candidate !== undefined &&
+          Math.abs(current.topPx - candidate.topPx) < 0.5 &&
           Math.abs(current.heightPx - candidate.heightPx) < 0.5 &&
           Math.abs(current.usedPx - candidate.usedPx) < 0.5 &&
           current.overflow === candidate.overflow
@@ -250,6 +270,14 @@ export function useDocumentPagination(options: UseDocumentPaginationOptions) {
       }
     },
     { immediate: true },
+  );
+
+  // El layout del servidor llega de forma asíncrona: cuando cambia se
+  // recalcula sin esperar a la siguiente edición, y si vuelve a no ser
+  // compatible se recupera el motor local.
+  watch(
+    () => options.serverLayout?.value ?? null,
+    () => schedule(),
   );
 
   onBeforeUnmount(() => {

@@ -24,7 +24,12 @@ import {
 export interface ApproveAndSealInput {
   user: AuthenticatedUser;
   messageId: string;
-  expectedVersion: number;
+  /**
+   * Se conserva por compatibilidad con clientes antiguos, pero la fuente de
+   * verdad es el desafío de firma: él guarda la versión y el hash exactos que
+   * el aprobador revisó. La app puede tener la lista desactualizada.
+   */
+  expectedVersion?: number;
   subject?: string;
   body?: string;
   allowSenderExport: boolean;
@@ -120,7 +125,10 @@ export async function approveAndSeal(input: ApproveAndSealInput): Promise<Approv
       const approval = await approveInTx(tx, {
         user: input.user,
         messageId: input.messageId,
-        expectedVersion: input.expectedVersion,
+        // La solicitud se aprueba sobre la versión que el desafío validó.
+        // Así una corrección del aprobador no provoca un 409 por una lista
+        // antigua en la app.
+        expectedVersion: context.challenge.version,
         subject: input.subject,
         body: input.body,
         allowSenderExport: input.allowSenderExport,

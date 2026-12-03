@@ -933,8 +933,20 @@
     min-height: 0;
   }
 
+  /*
+   * Misma caja que `.doc-header-band`/`.doc-footer-band` del servidor:
+   * el contenido se recorta dentro de la franja y la banda del pie se ancla
+   * abajo. El alto reservado (`chromeBandHeightMm`) se aplica en línea sobre
+   * `.wp-chrome-band__surface`, que es el equivalente al elemento medido en
+   * el PDF. El tamaño 0.9em lo aplica `.wp-chrome-band .tiptap` sobre el
+   * tamaño de la hoja; no se repite aquí para no encogerlo dos veces.
+   */
   .wp-chrome-band {
     flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    overflow: hidden;
     border-radius: 6px;
     padding: 5px 0;
     margin-bottom: 8px;

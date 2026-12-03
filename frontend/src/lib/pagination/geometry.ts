@@ -33,17 +33,39 @@ export function measurePageGeometry(
 ): PageGeometry {
   const top = sheet?.querySelector<HTMLElement>('.doc-page-top') ?? null;
   const bottom = sheet?.querySelector<HTMLElement>('.doc-page-bottom') ?? null;
+  const body = sheet?.querySelector<HTMLElement>('.doc-page-body') ?? null;
 
   const topInsetPx = top ? top.getBoundingClientRect().height : 0;
   const bottomInsetPx = bottom ? bottom.getBoundingClientRect().height : 0;
   const safePageHeight = Math.max(1, pageHeightPx);
 
+  // Fórmula de respaldo: útil en la hoja continua o si la plantilla cambia y
+  // todavía no existe la fila `1fr`.
+  const formulaCapacity = Math.max(
+    48,
+    safePageHeight - topInsetPx - bottomInsetPx - SIGNATURE_STRIP_PX,
+  );
+
+  // Igual que `measurePage` en el servidor: se fija la hoja al alto físico
+  // para que la fila `1fr` descuente de verdad cabecera, pie, márgenes y la
+  // franja de firma. Sin esto la capacidad era una estimación y el editor
+  // cortaba unas líneas antes o después que el PDF.
+  let capacityPx = formulaCapacity;
+  if (sheet && body) {
+    const previousHeight = sheet.style.height;
+    const previousMinHeight = sheet.style.minHeight;
+    sheet.style.height = `${safePageHeight}px`;
+    sheet.style.minHeight = '';
+    const measured = body.getBoundingClientRect().height;
+    sheet.style.height = previousHeight;
+    sheet.style.minHeight = previousMinHeight;
+    if (measured > 0) capacityPx = Math.max(48, measured);
+  }
+
   return {
     pageHeightPx: safePageHeight,
     topInsetPx,
     bottomInsetPx,
-    // Misma franja que `.doc-page` en el PDF: el editor y la exportación
-    // deben cortar las hojas en el mismo punto.
-    capacityPx: Math.max(48, safePageHeight - topInsetPx - bottomInsetPx - SIGNATURE_STRIP_PX),
+    capacityPx,
   };
 }
