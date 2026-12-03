@@ -498,6 +498,8 @@ export interface InboxMessageSummary {
   createdAt: string;
   sentAt: string | null;
   approvedAt: string | null;
+  /** Nombre del responsable asignado a un pendiente, si se conoce. */
+  pendingApproverName?: string | null;
 }
 
 export interface PendingMessageSummary {
@@ -505,7 +507,75 @@ export interface PendingMessageSummary {
   status: InboxMessageStatus;
   subject: string;
   senderName: string;
+  /** Responsable asignado para firmar, si ya se conoce. */
+  approverName?: string | null;
 }
+
+/** Oficina/grupo organizativo de personas. */
+export interface OfficeSummary {
+  id: string;
+  name: string;
+  description: string;
+  isActive: boolean;
+  memberCount: number;
+  signerCount: number;
+}
+
+/** Persona dentro de una oficina, para el panel admin y el selector de envío. */
+export interface OfficeMember {
+  id: string;
+  name: string;
+  email?: string;
+  avatarUrl: string | null;
+  isSigner: boolean;
+  isBackupSigner: boolean;
+  /** Puede firmar hoy: activo, admin y designación vigente. */
+  canSign: boolean;
+  /** Motivo cuando no puede firmar. */
+  signBlockedReason?: string | null;
+  signerSince?: string | null;
+  signerAssignedBy?: string | null;
+}
+
+export interface OfficeDetail extends OfficeSummary {
+  members: OfficeMember[];
+  signers: OfficeMember[];
+  backupSigners: OfficeMember[];
+}
+
+/** Opción de responsable que puede firmar un envío. */
+export interface ApproverOption {
+  id: string;
+  name: string;
+  avatarUrl: string | null;
+  officeName: string | null;
+  kind: 'office' | 'backup';
+  canSign: boolean;
+  reason?: string | null;
+}
+
+/** Capacidades del usuario actual para el flujo de oficinas. */
+export interface UserCapabilities {
+  office: { id: string; name: string; isActive: boolean } | null;
+  isOfficeSigner: boolean;
+  isBackupSigner: boolean;
+  canSign: boolean;
+  canApprovePending: boolean;
+}
+
+/** Resultado del cálculo previo de destinatarios. */
+export interface SendPreview {
+  recipientCount: number;
+  offices: Array<{ id: string; name: string; count: number }>;
+  excluded: {
+    sender: boolean;
+    inactive: number;
+    duplicates: number;
+  };
+  approver: ApproverOption | null;
+  overLimit: boolean;
+}
+
 
 /** Último rechazo visible para el remitente: motivo y datos para reenviar. */
 export interface DocumentRejection {
@@ -577,6 +647,8 @@ export interface InboxMessageDetail extends InboxMessageSummary {
   /** Estado completo de exportación para esta sesión. */
   exportAccess: ExportAccess;
   canApprove: boolean;
+  /** Responsable asignado para firmar este pendiente, si existe. */
+  pendingApprover: { id: string; name: string } | null;
   /** El aprobador del memo puede anularlo si sigue aprobado y enviado. */
   canAnnul: boolean;
   /**
@@ -705,6 +777,11 @@ export interface UserMenuAssignment {
   isActive: boolean;
   menus: MenuKey[];
   createdAt: string;
+  /** Oficina a la que pertenece, solo visible para administradores. */
+  officeId: string | null;
+  officeName: string | null;
+  /** Es responsable de firma de su oficina. */
+  isOfficeSigner: boolean;
 }
 
 export interface AuthResponse {

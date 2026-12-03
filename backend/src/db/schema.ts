@@ -64,6 +64,32 @@ export const docTypeEnum = pgEnum('doc_type', [
 
 /* ─────────────────────────────── Tablas ────────────────────────────── */
 
+export const offices = pgTable(
+  'offices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    isActive: boolean('is_active').notNull().default(true),
+    /**
+     * Reservado para la futura integración con SVA (`ministerios`).
+     * Hoy SVA no lo expone; no se sincroniza.
+     */
+    svaMinisterioId: integer('sva_ministerio_id'),
+    /** Reservado para jerarquía Dirección → Oficina. No se expande todavía. */
+    parentId: uuid('parent_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('offices_name_lower_idx').on(sql`lower(${t.name})`),
+    uniqueIndex('offices_sva_ministerio_idx')
+      .on(t.svaMinisterioId)
+      .where(sql`${t.svaMinisterioId} is not null`),
+    index('offices_parent_idx').on(t.parentId),
+  ],
+);
+
 export const users = pgTable(
   'users',
   {
@@ -73,6 +99,8 @@ export const users = pgTable(
     passwordHash: text('password_hash'),
     role: userRoleEnum('role').notNull().default('member'),
     avatarUrl: text('avatar_url'),
+    /** Oficina a la que pertenece. Una persona, una oficina. */
+    officeId: uuid('office_id').references(() => offices.id, { onDelete: 'set null' }),
 
     /* Proyección de SVA: la identidad se administra en SVA, no aquí. */
     svaUuid: uuid('sva_uuid'),
@@ -100,6 +128,35 @@ export const users = pgTable(
       .on(t.svaUuid)
       .where(sql`${t.svaUuid} is not null`),
     index('users_active_idx').on(t.isActive),
+    index('users_office_idx').on(t.officeId),
+  ],
+);
+
+export const officeSigners = pgTable(
+  'office_signers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** NULL para los firmantes de respaldo globales. */
+    officeId: uuid('office_id').references(() => offices.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** office | backup */
+    kind: text('kind').notNull().default('office'),
+    validFrom: timestamp('valid_from', { withTimezone: true }).notNull().defaultNow(),
+    validTo: timestamp('valid_to', { withTimezone: true }),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    endedReason: text('ended_reason'),
+  },
+  (t) => [
+    index('office_signers_office_idx').on(t.officeId),
+    index('office_signers_user_idx').on(t.userId),
+    uniqueIndex('office_signers_office_active_idx')
+      .on(t.officeId, t.userId)
+      .where(sql`${t.validTo} is null and ${t.kind} = 'office'`),
+    uniqueIndex('office_signers_backup_active_idx')
+      .on(t.userId)
+      .where(sql`${t.validTo} is null and ${t.kind} = 'backup'`),
   ],
 );
 
@@ -490,6 +547,20 @@ export const documentMessages = pgTable(
     /** Anulación de un memo ya aprobado: el aprobador lo deja sin efecto. */
     annulledAt: timestamp('annulled_at', { withTimezone: true }),
     annulledReason: text('annulled_reason'),
+    /** Responsable asignado para firmar el pendiente. */
+    approverId: uuid('approver_id').references(() => users.id, { onDelete: 'restrict' }),
+    /** Foto de la oficina del remitente al enviar. */
+    senderOfficeId: uuid('sender_office_id').references(() => offices.id, {
+      onDelete: 'set null',
+    }),
+    senderOfficeName: text('sender_office_name'),
+    assignedAt: timestamp('assigned_at', { withTimezone: true }),
+    /** sender | fallback | backfill | reassign | emergency */
+    assignmentSource: text('assignment_source').notNull().default('sender'),
+    /** Cancelación del envío pendiente por el remitente. */
+    cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'set null' }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancelReason: text('cancel_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -497,11 +568,33 @@ export const documentMessages = pgTable(
     index('document_messages_document_idx').on(t.documentId),
     index('document_messages_sender_idx').on(t.senderId),
     index('document_messages_status_idx').on(t.status),
+    index('document_messages_approver_pending_idx')
+      .on(t.approverId)
+      .where(sql`${t.status} = 'pending_approval'`),
     // Un documento solo puede tener una solicitud de aprobación activa.
     uniqueIndex('document_messages_pending_unique_idx')
       .on(t.documentId)
       .where(sql`${t.status} = 'pending_approval'`),
   ],
+);
+
+/** Historial append-only de asignaciones del responsable de firma. */
+export const messageApproverEvents = pgTable(
+  'message_approver_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    messageId: uuid('message_id')
+      .notNull()
+      .references(() => documentMessages.id, { onDelete: 'cascade' }),
+    fromUserId: uuid('from_user_id').references(() => users.id, { onDelete: 'set null' }),
+    toUserId: uuid('to_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorId: uuid('actor_id').references(() => users.id, { onDelete: 'set null' }),
+    /** assigned | reassigned | auto_reassigned | legacy_null | substituted | cancelled */
+    action: text('action').notNull(),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('message_approver_events_message_idx').on(t.messageId)],
 );
 
 /** Destinatarios de un mensaje y su estado de lectura/archivo. */
@@ -721,6 +814,8 @@ export const signatureChallenges = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    /** Responsable asignado en el momento de crear el desafío. */
+    approverId: uuid('approver_id').references(() => users.id, { onDelete: 'set null' }),
     version: integer('version').notNull(),
     /** SHA-256 estable del contenido y metadatos que se firman. */
     contentSha256: text('content_sha256').notNull(),
