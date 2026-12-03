@@ -125,7 +125,7 @@ const editorRef = computed(() => props.editor);
 const enabledRef = computed(() => isPaginated.value);
 const pageHeightRef = computed(() => pageHeightPx.value);
 
-const { pages, overflowPages } = useDocumentPagination({
+const { pages, overflowPages, refresh: refreshLayout } = useDocumentPagination({
   editor: editorRef,
   enabled: enabledRef,
   sheet: firstCardEl,
@@ -182,6 +182,21 @@ function measureEditorHeight(): void {
   editorHeightPx.value =
     editor && !editor.isDestroyed ? editor.view.dom.getBoundingClientRect().height : 0;
 }
+
+/**
+ * Recalcula la paginación con las medidas actuales de la hoja.
+ *
+ * Se expone a la vista del editor para refrescarla tras cargar contenido o
+ * cambiar el diseño/cabecera/pie: el observador de tamaño no siempre detecta
+ * esos cambios (el texto puede ocupar lo mismo pero cortar en otro sitio).
+ */
+function refreshPagination(): void {
+  measureInsets();
+  measureEditorHeight();
+  refreshLayout();
+}
+
+defineExpose({ refreshPagination });
 
 let bandObserver: ResizeObserver | null = null;
 let editorObserver: ResizeObserver | null = null;
@@ -385,6 +400,7 @@ watch(
     nextTick(() => {
       observeBands();
       measureEditorHeight();
+      refreshLayout();
     }),
 );
 

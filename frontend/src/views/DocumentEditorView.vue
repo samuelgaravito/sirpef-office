@@ -14,6 +14,7 @@ import {
   FileText,
   GitCompareArrows,
   History,
+  Info,
   Loader2,
   Lock,
   MoreHorizontal,
@@ -23,6 +24,7 @@ import {
   Pencil,
   Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Send,
@@ -105,7 +107,11 @@ import {
   relativeTime,
 } from '@/lib/labels';
 import { normalizeRouteId } from '@/lib/routes';
-import { isBlankContent, readEditorContent } from '@/lib/editor-content';
+import {
+  isBlankContent,
+  readEditorContent,
+  setEditorContentWithoutHistory,
+} from '@/lib/editor-content';
 import { setPendingSend, takePendingSend } from '@/lib/editor-intent';
 import { VARIABLE_HIGHLIGHT_REFRESH, VariableHighlight } from '@/lib/variable-highlight';
 import { useAuthStore } from '@/stores/auth';
@@ -212,9 +218,9 @@ function draftStorageKey(): string {
   return `sirpef:doc-draft:${templateId.value ?? 'blank'}`;
 }
 
-function readLocalDraft(): LocalDraft | null {
+function readLocalDraft(key = draftStorageKey()): LocalDraft | null {
   try {
-    const raw = window.localStorage.getItem(draftStorageKey());
+    const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     return JSON.parse(raw) as LocalDraft;
   } catch {
@@ -244,6 +250,11 @@ function readContentForSave(): JSONContent | null {
 function persistLocalDraft(key = draftStorageKey()): void {
   const content = readContentForSave();
   if (!content) return;
+  // No pisar un borrador con contenido con un volcado vacío accidental.
+  if (isBlankContent(content)) {
+    const existing = readLocalDraft(key);
+    if (existing && !isBlankContent(existing.content)) return;
+  }
   try {
     const draft: LocalDraft = {
       version: DRAFT_VERSION,
@@ -403,6 +414,16 @@ const saving = ref(false);
 const dirty = ref(false);
 const lastSavedAt = ref<Date | null>(null);
 const conflict = ref(false);
+/**
+ * Última versión confirmada en el servidor. Sirve para detectar un vaciado
+ * accidental del editor (por ejemplo, deshacer hasta el documento inicial) y
+ * ofrecer restaurarlo antes de guardar en blanco.
+ */
+const lastPersistedContent = shallowRef<JSONContent | null>(null);
+/** Aviso visible: el editor está vacío pero la versión guardada no. */
+const blankSaveWarning = ref(false);
+/** Permite el guardado en blanco que el usuario ha confirmado explícitamente. */
+let allowBlankSaveOnce = false;
 /** Aviso de cambio remoto que no se aplicó por tener trabajo local o un modal abierto. */
 const liveNotice = ref<{ actorName: string; version: number; locked: boolean } | null>(null);
 const remoteDeleted = ref(false);
@@ -602,15 +623,55 @@ const canEdit = computed(
 const canReview = computed(() =>
   Boolean(reviewMessage.value?.canApprove && pendingMessage.value && !locked.value),
 );
-const reviewVersionChanged = computed(() =>
-  Boolean(reviewMessage.value && reviewMessage.value.documentVersion !== version.value),
-);
+/** Restauración aplicada a una solicitud concreta (mensaje + versión nueva). */
+const restoredReview = ref<{ messageId: string; version: number } | null>(null);
+const restoringReviewVersion = ref(false);
+const reviewVersionChanged = computed(() => {
+  if (!reviewMessage.value) return false;
+  // Restaurar el contenido enviado crea una versión nueva: el número cambia,
+  // pero ya no hay nada distinto que revisar.
+  if (
+    restoredReview.value?.messageId === reviewMessage.value.id &&
+    restoredReview.value.version === version.value
+  ) {
+    return false;
+  }
+  return reviewMessage.value.documentVersion !== version.value;
+});
 const reviewRecipientNames = computed(
   () => reviewMessage.value?.recipients.map((recipient) => recipient.name).join(', ') ?? '',
 );
 const approveSentVersion = computed(() =>
   sendMode.value === 'approve' ? (reviewMessage.value?.documentVersion ?? null) : null,
 );
+
+/**
+ * Devuelve el documento al contenido que se envió a aprobación. Es la salida
+ * segura cuando una corrección posterior dejó el documento vacío o distinto:
+ * el aprobador recupera la versión enviada y luego firma la versión actual.
+ */
+async function restoreReviewSentVersion(): Promise<void> {
+  const message = reviewMessage.value;
+  const id = documentId.value;
+  if (!message || !id || restoringReviewVersion.value) return;
+
+  restoringReviewVersion.value = true;
+  try {
+    const result = await api.post<{ version: number }>(
+      `/documents/${id}/restore/${message.documentVersion}`,
+      {},
+    );
+    await load();
+    restoredReview.value = result
+      ? { messageId: message.id, version: result.version }
+      : null;
+    toast.success('Se restauró la versión enviada. Revisa el contenido y firma la versión actual.');
+  } catch (error) {
+    toast.failure(error, 'No se pudo restaurar la versión enviada');
+  } finally {
+    restoringReviewVersion.value = false;
+  }
+}
 
 /** Los estados finales solo los asigna el flujo de bandeja. */
 const manualStatusOptions = (
@@ -714,6 +775,11 @@ const editor = useEditor({
   },
   onUpdate: () => {
     syncEditorContent();
+    // Si el usuario vuelve a escribir contenido, el aviso de vaciado deja de
+    // aplicar y el autoguardado puede continuar con normalidad.
+    if (blankSaveWarning.value && !isBlankContent(currentContent.value)) {
+      blankSaveWarning.value = false;
+    }
     markDirty();
   },
   onFocus: () => {
@@ -763,6 +829,54 @@ function goToOutline(pos: number): void {
   const instance = editor.value;
   if (!instance) return;
   instance.chain().focus().setTextSelection(pos + 1).scrollIntoView().run();
+}
+
+/* ─────────────── Protección contra guardar un documento vacío ─────────────── */
+
+/** Referencia a la hoja para pedirle que recalcule la paginación. */
+const documentSheet = ref<{ refreshPagination: () => void } | null>(null);
+
+/**
+ * Fuerza el recálculo de la paginación tras cargar contenido o cambiar el
+ * diseño/cabecera/pie. `nextTick` deja que Vue aplique el nuevo DOM antes de
+ * medir las franjas de la hoja.
+ */
+function refreshSheetPagination(): void {
+  void nextTick(() => {
+    documentSheet.value?.refreshPagination();
+  });
+}
+
+// El diseño, la cabecera y el pie cambian los márgenes útiles de la hoja:
+// hay que recalcular los cortes de página cuando cualquiera de ellos cambia.
+watch([design, headerConfig, footerConfig], () => refreshSheetPagination());
+
+/** Vuelve a poner en el editor la última versión confirmada por el servidor. */
+function restorePersistedContent(): void {
+  const content = lastPersistedContent.value;
+  const instance = editor.value;
+  if (!content || !instance || instance.isDestroyed) return;
+
+  setEditorContentWithoutHistory(instance, content);
+  instance.commands.setTextSelection(1);
+  syncEditorContent();
+  refreshVariableDecorations();
+  window.clearTimeout(saveTimer);
+  dirty.value = false;
+  blankSaveWarning.value = false;
+  allowBlankSaveOnce = false;
+  refreshSheetPagination();
+  toast.success('Se restauró la última versión guardada');
+}
+
+/** El usuario confirma que quiere persistir el documento vacío. */
+async function saveBlankAnyway(): Promise<void> {
+  allowBlankSaveOnce = true;
+  blankSaveWarning.value = false;
+  const saved = await save(false, documentId.value);
+  // Si no llegó a guardarse (sin permisos, editor no listo, error de red) se
+  // vuelve a armar la guardia para no persistir vacío sin confirmación.
+  if (!saved) allowBlankSaveOnce = false;
 }
 
 function closeAssistant(): void {
@@ -922,7 +1036,7 @@ function chromeEditorFor(kind: ChromeKind) {
 
 function setChromeContent(kind: ChromeKind, content: JSONContent): void {
   syncingChrome = true;
-  chromeEditorFor(kind)?.commands.setContent(content, { emitUpdate: false });
+  setEditorContentWithoutHistory(chromeEditorFor(kind), content);
   queueMicrotask(() => {
     syncingChrome = false;
   });
@@ -1081,11 +1195,15 @@ async function load(): Promise<void> {
     ownerName.value = response.document.ownerName;
     lastSavedAt.value = new Date(response.document.updatedAt);
 
-    editor.value?.commands.setContent(response.document.content, { emitUpdate: false });
+    lastPersistedContent.value = structuredClone(response.document.content);
+    blankSaveWarning.value = false;
+    allowBlankSaveOnce = false;
+    setEditorContentWithoutHistory(editor.value, response.document.content);
     editor.value?.commands.setTextSelection(1);
     editor.value?.setEditable(canEdit.value, false);
     syncEditorContent();
     refreshVariableDecorations();
+    refreshSheetPagination();
 
     inheritedChrome.value = response.inheritedChrome;
     headerConfig.value = structuredClone(response.chrome.header);
@@ -1171,6 +1289,8 @@ async function hydrateNewDocument(): Promise<void> {
   docNumber.value = null;
   numberingPreview.value = null;
   conflict.value = false;
+  blankSaveWarning.value = false;
+  allowBlankSaveOnce = false;
 
   const draft = readLocalDraft();
 
@@ -1210,7 +1330,7 @@ async function hydrateNewDocument(): Promise<void> {
 
       const body = legacyBlankDraft ? template.body : (draft?.content ?? template.body);
 
-      editor.value?.commands.setContent(body, { emitUpdate: false });
+      setEditorContentWithoutHistory(editor.value, body);
     } else {
       title.value = draft?.title ?? 'Documento sin título';
       description.value = draft?.description ?? '';
@@ -1234,7 +1354,7 @@ async function hydrateNewDocument(): Promise<void> {
       const blankBody = legacyBlankDraft
         ? BLANK_CONTENT
         : (draft?.content ?? BLANK_CONTENT);
-      editor.value?.commands.setContent(blankBody, { emitUpdate: false });
+      setEditorContentWithoutHistory(editor.value, blankBody);
     }
 
     editor.value?.commands.setTextSelection(1);
@@ -1243,6 +1363,7 @@ async function hydrateNewDocument(): Promise<void> {
     footerEditor.value?.setEditable(false, false);
     syncEditorContent();
     refreshVariableDecorations();
+    refreshSheetPagination();
     activeChrome.value = 'body';
 
     dirty.value = Boolean(draft);
@@ -1295,6 +1416,9 @@ async function materialize(
     });
 
     const created = response.document;
+    lastPersistedContent.value = structuredClone(content);
+    blankSaveWarning.value = false;
+    allowBlankSaveOnce = false;
 
     // La conversación del asistente sobrevive a la materialización: se mueve
     // de la clave de «documento nuevo» a la del documento ya creado.
@@ -1404,6 +1528,20 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
     return false;
   }
 
+  // Un documento que estaba guardado con contenido no debe persistirse vacío
+  // por accidente (por ejemplo, al deshacer hasta el documento inicial). El
+  // aviso se muestra una sola vez aunque el autoguardado vuelva a intentarlo.
+  if (
+    !allowBlankSaveOnce &&
+    isBlankContent(content) &&
+    lastPersistedContent.value !== null &&
+    !isBlankContent(lastPersistedContent.value)
+  ) {
+    blankSaveWarning.value = true;
+    saving.value = false;
+    return false;
+  }
+
   try {
     const response = await api.put<{ version: number; updatedAt: string }>(
       `/documents/${targetId}/content`,
@@ -1422,9 +1560,11 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
 
     version.value = response.version;
     lastSavedAt.value = new Date(response.updatedAt);
+    lastPersistedContent.value = structuredClone(content);
     dirty.value = false;
     conflict.value = false;
     aiApplied.value = false;
+    blankSaveWarning.value = false;
 
     if (checkpoint) toast.success('Punto de control guardado');
     return true;
@@ -1463,6 +1603,7 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
     }
     return false;
   } finally {
+    allowBlankSaveOnce = false;
     saving.value = false;
   }
 }
@@ -1844,6 +1985,7 @@ function applyAiDraft(draft: AiDraftResult['document']): void {
   data.value = { ...draft.data };
   editor.value?.commands.setContent(draft.content, { emitUpdate: false });
   syncEditorContent();
+  refreshSheetPagination();
   previewHtml.value = '';
   dirty.value = true;
   markDirty();
@@ -2144,7 +2286,10 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   ownerName.value = response.document.ownerName;
   lastSavedAt.value = new Date(response.document.updatedAt);
 
-  editor.value?.commands.setContent(response.document.content, { emitUpdate: false });
+  lastPersistedContent.value = structuredClone(response.document.content);
+  blankSaveWarning.value = false;
+  allowBlankSaveOnce = false;
+  setEditorContentWithoutHistory(editor.value, response.document.content);
   if (selection) {
     const size = editor.value?.state.doc.content.size ?? 1;
     const from = Math.max(1, Math.min(selection.from, size));
@@ -2153,6 +2298,7 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   }
   editor.value?.setEditable(canEdit.value, false);
   syncEditorContent();
+  refreshSheetPagination();
 
   inheritedChrome.value = response.inheritedChrome;
   headerConfig.value = structuredClone(response.chrome.header);
@@ -2754,9 +2900,9 @@ onBeforeUnmount(() => {
             </p>
             <p class="mt-1 font-medium text-ink">{{ reviewMessage.subject }}</p>
 
-            <p v-if="reviewVersionChanged" class="mt-1 flex items-center gap-1 font-medium text-danger">
-              <TriangleAlert class="size-3.5 shrink-0" />
-              El documento cambió desde el envío (v{{ reviewMessage.documentVersion }} → v{{ version }}).
+            <p v-if="reviewVersionChanged" class="mt-1 flex items-center gap-1 font-medium text-warning">
+              <Info class="size-3.5 shrink-0" />
+              La solicitud cambió después del envío. Revisa la versión actual antes de firmar.
             </p>
 
             <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -2781,6 +2927,17 @@ onBeforeUnmount(() => {
               >
                 <GitCompareArrows class="size-3.5" />
                 Ver cambios
+              </button>
+              <button
+                v-if="reviewVersionChanged"
+                type="button"
+                class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline disabled:opacity-50"
+                :disabled="restoringReviewVersion"
+                @click="restoreReviewSentVersion"
+              >
+                <Loader2 v-if="restoringReviewVersion" class="size-3.5 animate-spin" />
+                <RotateCcw v-else class="size-3.5" />
+                {{ restoringReviewVersion ? 'Restaurando…' : 'Restaurar versión enviada' }}
               </button>
               <button
                 type="button"
@@ -2967,6 +3124,27 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <!-- Aviso: el editor quedó vacío pero hay una versión guardada con contenido -->
+    <div
+      v-if="blankSaveWarning"
+      class="flex flex-wrap items-center gap-3 border-b border-warning/25 bg-warning-soft/60 px-4 py-2.5 text-[13px] text-ink"
+    >
+      <TriangleAlert class="size-4 shrink-0 text-warning" />
+      <div class="min-w-0 flex-1">
+        <p class="font-semibold text-warning">El documento quedó vacío</p>
+        <p class="mt-0.5 text-[12px] text-ink-muted">
+          No se guardó en blanco para no perder la última versión. Restaura lo que estaba
+          guardado o confirma que quieres guardar el documento vacío.
+        </p>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" @click="restorePersistedContent">
+        Restaurar lo guardado
+      </button>
+      <button type="button" class="btn btn-primary btn-sm" @click="saveBlankAnyway">
+        Guardar vacío igualmente
+      </button>
+    </div>
+
     <!-- Barra de herramientas -->
     <EditorToolbar
       v-if="activeEditor && !previewMode && !locked"
@@ -3032,6 +3210,7 @@ onBeforeUnmount(() => {
             :class="!assistantOpen ? 'pb-44' : 'pb-16'"
           >
             <DocumentSheet
+              ref="documentSheet"
               :editor="editor ?? null"
               :design="design"
               :header="{
