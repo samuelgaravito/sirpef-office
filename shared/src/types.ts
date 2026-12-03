@@ -599,6 +599,13 @@ export interface InboxMessageDetail extends InboxMessageSummary {
   document: DocumentSummary;
   /** Mensaje pendiente actual del documento, si existe. */
   pendingMessage: PendingMessageSummary | null;
+  /**
+   * Autor del último snapshot del documento. Permite decir «corregido por ti»
+   * o «cambios de otra persona» sin mostrar números de versión.
+   */
+  lastEditedById: string | null;
+  lastEditedByName: string | null;
+  lastEditedAt: string | null;
 }
 
 export interface DocumentDetail extends DocumentSummary {

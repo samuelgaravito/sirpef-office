@@ -337,6 +337,40 @@ async function main(): Promise<void> {
     });
     assert(challenge.status === 200, 'Se crea el desafío de firma');
 
+    // La app usa estas cabeceras para saber si la vista previa que muestra
+    // sigue siendo la versión que se va a firmar.
+    const preview = await app.inject({
+      method: 'GET',
+      url: `/api/documents/${document.id}/pdf`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert(preview.statusCode === 200, 'La vista previa del documento se descarga');
+    assert(
+      preview.headers['x-document-version'] === String(challenge.body.version),
+      'La cabecera X-Document-Version coincide con el desafío',
+    );
+    assert(
+      preview.headers['x-content-sha256'] === challenge.body.contentSha256,
+      'La cabecera X-Content-Sha256 coincide con el contenido firmado',
+    );
+    assert(
+      String(preview.headers['cache-control'] ?? '').includes('no-store'),
+      'La vista previa no se cachea en el cliente',
+    );
+
+    const previewMeta = await call<{ version: number; contentSha256: string }>(
+      app,
+      `/api/mobile/documents/${document.id}/preview-meta`,
+      token,
+      'GET',
+    );
+    assert(
+      previewMeta.status === 200 &&
+        previewMeta.body.version === challenge.body.version &&
+        previewMeta.body.contentSha256 === challenge.body.contentSha256,
+      'El metadato barato de la vista previa coincide con el desafío',
+    );
+
     const signaturePng = await QRCode.toBuffer(`firma-${document.id}`, {
       type: 'png',
       width: 240,

@@ -190,6 +190,19 @@ async function main(): Promise<void> {
       'La app recibe la versión actual (v2), no la versión enviada',
     );
 
+    const inbox = await call<{
+      lastEditedById: string | null;
+      lastEditedByName: string | null;
+      lastEditedAt: string | null;
+    }>(app, `/api/inbox/${message.id}`, approverToken, 'GET');
+    assert(
+      inbox.status === 200 &&
+        inbox.body.lastEditedById === approver.id &&
+        inbox.body.lastEditedByName === approver.name &&
+        typeof inbox.body.lastEditedAt === 'string',
+      'La bandeja identifica al aprobador como autor del último cambio',
+    );
+
     const blocked = await call<{ error?: string }>(
       app,
       `/api/documents/${document.id}/content`,
