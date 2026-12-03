@@ -62,7 +62,9 @@ export async function layoutRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post(
     '/documents/:id/layout',
-    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    // El editor reacciona con un debounce de 400 ms: 240/min deja margen a
+    // una sesión de escritura intensa sin bloquear el layout.
+    { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } },
     async (request) => {
       const user = await authenticate(request);
       const { id } = z.object({ id: z.uuid() }).parse(request.params);
