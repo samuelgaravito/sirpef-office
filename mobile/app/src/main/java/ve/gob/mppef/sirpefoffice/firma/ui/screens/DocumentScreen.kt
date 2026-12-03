@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,6 +96,7 @@ fun DocumentScreen(
     onApprove: (FragmentActivity) -> Unit,
     onRetry: (FragmentActivity) -> Unit,
     onCertificate: () -> Unit,
+    onRefreshPreview: () -> Unit,
     onDecision: (DocumentDecision) -> Unit,
     onReject: () -> Unit,
     onRejectReason: (String) -> Unit,
@@ -184,6 +186,8 @@ fun DocumentScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { VerificationCard(state) }
+
+            item { PreviewSyncCard(state = state, onRefreshPreview = onRefreshPreview) }
 
             if (state.tokenStatus?.paired == false && state.selected?.canSign == true) {
                 item {
@@ -340,6 +344,109 @@ fun DocumentScreen(
             onDismiss = onCancelTotp,
             onSubmit = onSubmitTotp,
         )
+    }
+}
+
+@Composable
+private fun PreviewSyncCard(state: UiState, onRefreshPreview: () -> Unit) {
+    val document = state.selected ?: return
+    val preview = state.preview
+    val signingPossible = document.canSign || document.needsSignature
+    if (!state.previewRefreshing && !state.previewStale && (!signingPossible || preview == null)) {
+        return
+    }
+
+    val stale = state.previewStale && !state.previewRefreshing
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = when {
+            state.previewRefreshing -> SurfaceSoft
+            stale -> WarningSoft
+            else -> SuccessSoft
+        },
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    state.previewRefreshing -> CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = Indigo,
+                        strokeWidth = 2.dp,
+                    )
+                    stale -> Icon(
+                        Icons.Outlined.Sync,
+                        contentDescription = null,
+                        tint = Warning,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    else -> Icon(
+                        Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = Success,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        state.previewRefreshing -> "Actualizando la vista…"
+                        stale -> "La vista está desactualizada"
+                        else -> "Vista actualizada"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!state.previewRefreshing && !stale && preview != null) {
+                    Text(
+                        previewAge(preview.loadedAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Slate,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    state.previewRefreshing ->
+                        state.previewMessage
+                            ?: "El documento cambió en la web. Estamos cargando la versión más reciente."
+                    stale ->
+                        state.previewMessage
+                            ?: "La vista está desactualizada. Actualiza y revisa antes de firmar."
+                    signingPossible -> "Esta es la versión que firmarás."
+                    else -> "La vista coincide con el documento actual."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (stale) Color(0xFF8A4B08) else Slate,
+            )
+            if (stale) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onRefreshPreview,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Outlined.Sync,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Actualizar vista")
+                }
+            }
+        }
+    }
+}
+
+private fun previewAge(loadedAt: Long): String {
+    val seconds = ((System.currentTimeMillis() - loadedAt) / 1000).coerceAtLeast(0)
+    return when {
+        seconds < 60 -> "hace unos segundos"
+        seconds < 3600 -> "hace ${seconds / 60} min"
+        else -> "hace más de una hora"
     }
 }
 
@@ -927,6 +1034,7 @@ private fun DocumentBottomBar(
 ) {
     val document = state.selected
     val retry = state.pendingRetry
+    val previewBlocked = state.previewRefreshing || state.previewStale || state.preview == null
     val rejecting =
         document != null &&
             !document.signed &&
@@ -950,7 +1058,7 @@ private fun DocumentBottomBar(
             if (retry) {
                 Button(
                     onClick = onRetry,
-                    enabled = !state.signing,
+                    enabled = !state.signing && !previewBlocked,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp),
@@ -985,7 +1093,7 @@ private fun DocumentBottomBar(
             } else {
                 Button(
                     onClick = if (signOnly) onSignApproved else onApprove,
-                    enabled = !state.signing,
+                    enabled = !state.signing && !previewBlocked,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp),
@@ -1008,10 +1116,10 @@ private fun DocumentBottomBar(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                if (rejecting) {
-                    "El remitente recibirá el motivo del rechazo."
-                } else {
-                    "La firma se valida con biometría y se sella en el servidor."
+                when {
+                    rejecting -> "El remitente recibirá el motivo del rechazo."
+                    previewBlocked -> "Espera a que la vista esté actualizada antes de firmar."
+                    else -> "La firma se valida con biometría y se sella en el servidor."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = Slate,
