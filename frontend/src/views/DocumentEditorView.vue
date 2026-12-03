@@ -627,6 +627,7 @@ const canReview = computed(() =>
 /** Restauración aplicada a una solicitud concreta (mensaje + versión nueva). */
 const restoredReview = ref<{ messageId: string; version: number } | null>(null);
 const restoringReviewVersion = ref(false);
+const restoreReviewConfirmOpen = ref(false);
 const reviewVersionChanged = computed(() => {
   if (!reviewMessage.value) return false;
   // Restaurar el contenido enviado crea una versión nueva: el número cambia,
@@ -639,6 +640,12 @@ const reviewVersionChanged = computed(() => {
   }
   return reviewMessage.value.documentVersion !== version.value;
 });
+/** La corrección que hay ahora la guardó el propio aprobador. */
+const reviewEditedByMe = computed(
+  () =>
+    Boolean(reviewMessage.value?.lastEditedById) &&
+    reviewMessage.value?.lastEditedById === auth.user?.id,
+);
 const reviewRecipientNames = computed(
   () => reviewMessage.value?.recipients.map((recipient) => recipient.name).join(', ') ?? '',
 );
@@ -666,7 +673,10 @@ async function restoreReviewSentVersion(): Promise<void> {
     restoredReview.value = result
       ? { messageId: message.id, version: result.version }
       : null;
-    toast.success('Se restauró la versión enviada. Revisa el contenido y firma la versión actual.');
+    restoreReviewConfirmOpen.value = false;
+    toast.success(
+      'Volvió la versión que se envió. Revísala y fírmala desde la app Firma.',
+    );
   } catch (error) {
     toast.failure(error, 'No se pudo restaurar la versión enviada');
   } finally {
@@ -2570,6 +2580,18 @@ onMounted(async () => {
     await load();
   }
 
+  // La bandeja puede pedir abrir el historial en una versión concreta:
+  // `/documents/<id>?history=5`. Sin número, se abre en la versión actual.
+  if (route.query.history !== undefined && documentId.value) {
+    const requested = Number.parseInt(String(route.query.history), 10);
+    const id = documentId.value;
+    const query = { ...route.query };
+    delete query.history;
+    await router.replace({ name: 'document', params: { id }, query });
+    openHistory(Number.isInteger(requested) && requested > 0 ? requested : version.value);
+    await nextTick();
+  }
+
   // Un documento recién creado puede pedir la vista previa desde la URL.
   // Se abre después de que la nueva instancia haya cargado el editor.
   if (route.query.preview === '1' && documentId.value) {
@@ -2999,9 +3021,26 @@ onBeforeUnmount(() => {
             </p>
             <p class="mt-1 font-medium text-ink">{{ reviewMessage.subject }}</p>
 
-            <p v-if="reviewVersionChanged" class="mt-1 flex items-center gap-1 font-medium text-warning">
-              <Info class="size-3.5 shrink-0" />
-              La solicitud cambió después del envío. Revisa la versión actual antes de firmar.
+            <p v-if="reviewVersionChanged" :class="['mt-1 flex items-start gap-1 font-medium', reviewEditedByMe ? 'text-success' : 'text-warning']">
+              <CheckCircle2 v-if="reviewEditedByMe" class="mt-0.5 size-3.5 shrink-0" />
+              <Info v-else class="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                {{
+                  reviewEditedByMe
+                    ? 'Corrección guardada por ti. Firma esta versión desde la app.'
+                    : 'La solicitud cambió después del envío. Revisa esta versión antes de firmar.'
+                }}
+              </span>
+            </p>
+            <p
+              v-if="reviewVersionChanged && reviewMessage.lastEditedByName"
+              class="mt-0.5 text-[11.5px] text-ink-subtle"
+            >
+              <template v-if="reviewEditedByMe">Corrección tuya</template>
+              <template v-else>Corregido por {{ reviewMessage.lastEditedByName }}</template>
+              <template v-if="reviewMessage.lastEditedAt">
+                · {{ formatDateTime(reviewMessage.lastEditedAt) }}
+              </template>
             </p>
 
             <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -3025,18 +3064,7 @@ onBeforeUnmount(() => {
                 @click="openHistory(reviewMessage.documentVersion)"
               >
                 <GitCompareArrows class="size-3.5" />
-                Ver cambios
-              </button>
-              <button
-                v-if="reviewVersionChanged"
-                type="button"
-                class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline disabled:opacity-50"
-                :disabled="restoringReviewVersion"
-                @click="restoreReviewSentVersion"
-              >
-                <Loader2 v-if="restoringReviewVersion" class="size-3.5 animate-spin" />
-                <RotateCcw v-else class="size-3.5" />
-                {{ restoringReviewVersion ? 'Restaurando…' : 'Restaurar versión enviada' }}
+                Ver qué cambió
               </button>
               <button
                 type="button"
@@ -3056,10 +3084,17 @@ onBeforeUnmount(() => {
                 <span class="font-medium text-ink-muted">Para:</span>
                 {{ reviewRecipientNames || 'Sin destinatarios' }}
               </p>
-              <p class="mt-0.5 text-ink-subtle">
-                <span class="font-medium text-ink-muted">Versión enviada:</span>
-                v{{ reviewMessage.documentVersion }}
-              </p>
+            </div>
+
+            <div v-if="reviewVersionChanged" class="mt-1.5">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-muted hover:text-ink"
+                @click="restoreReviewConfirmOpen = true"
+              >
+                <RotateCcw class="size-3.5" />
+                Volver a la versión que se envió
+              </button>
             </div>
           </template>
 
@@ -3494,8 +3529,7 @@ onBeforeUnmount(() => {
             </div>
 
             <p class="text-meta mt-1.5">
-              Versión enviada: v{{ lastRejection.documentVersion }} ·
-              {{ lastRejection.recipientIds.length }} destinatario{{ lastRejection.recipientIds.length === 1 ? '' : 's' }}
+              Lo que enviaste · {{ lastRejection.recipientIds.length }} destinatario{{ lastRejection.recipientIds.length === 1 ? '' : 's' }}
             </p>
 
             <p v-if="!lastRejection.allowSenderEdit" class="mt-1.5 text-[13px] text-ink-muted">
@@ -3774,6 +3808,38 @@ onBeforeUnmount(() => {
       <p v-else class="text-[13px] leading-relaxed text-ink-muted">
         Guarda el documento para desbloquear la exportación.
       </p>
+    </BaseModal>
+
+    <BaseModal
+      :open="restoreReviewConfirmOpen"
+      title="Volver a la versión que se envió"
+      size="sm"
+      @close="restoreReviewConfirmOpen = false"
+    >
+      <p class="text-[13.5px] leading-relaxed text-ink-muted">
+        Se descartarán las correcciones y volverá el documento que envió el remitente.
+        Tendrás que firmarlo de nuevo.
+      </p>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-outline"
+          :disabled="restoringReviewVersion"
+          @click="restoreReviewConfirmOpen = false"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="restoringReviewVersion"
+          @click="restoreReviewSentVersion"
+        >
+          <Loader2 v-if="restoringReviewVersion" class="size-4 animate-spin" />
+          <RotateCcw v-else class="size-4" />
+          {{ restoringReviewVersion ? 'Restaurando…' : 'Volver a la versión enviada' }}
+        </button>
+      </template>
     </BaseModal>
 
     <div v-if="!canEdit" class="pointer-events-none fixed bottom-4 left-1/2 z-40 -translate-x-1/2">

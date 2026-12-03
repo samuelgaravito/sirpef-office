@@ -4,6 +4,7 @@ import {
   Eye,
   GitCompareArrows,
   History,
+  Info,
   RotateCcw,
   Save,
   Send,
@@ -15,6 +16,7 @@ import {
 import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue';
 
 import { api } from '@/api/client';
+import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseSpinner from '@/components/ui/BaseSpinner.vue';
 import { useToast } from '@/composables/useToast';
 import { diffBlocks, diffStats } from '@/lib/diff';
@@ -44,11 +46,30 @@ const selected = ref<number | null>(null);
 const snapshot = ref<VersionRecord | null>(null);
 const mode = ref<'diff' | 'preview'>('diff');
 const previewHtml = ref('');
+/** Por defecto solo se muestran los hitos; los autoguardados quedan ocultos. */
+const showAll = ref(false);
+const restoreConfirmOpen = ref(false);
 
 const diff = computed(() => (snapshot.value ? diffBlocks(snapshot.value.content, props.currentContent) : []));
 const stats = computed(() => diffStats(diff.value));
 
 const isCurrent = computed(() => selected.value === props.currentVersion);
+
+/** Hitos: todo lo que no sea un autoguardado. */
+const milestones = computed(() => versions.value.filter((version) => version.kind !== 'auto'));
+const visibleVersions = computed(() =>
+  showAll.value ? versions.value : milestones.value,
+);
+const onlyAutos = computed(
+  () => versions.value.length > 0 && milestones.value.length === 0,
+);
+
+/** Al ocultar los autoguardados puede quedar seleccionada una versión invisible. */
+function onShowAllChange(): void {
+  if (visibleVersions.value.some((version) => version.version === selected.value)) return;
+  const first = visibleVersions.value[0];
+  if (first) void loadVersion(first.version);
+}
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -56,12 +77,19 @@ async function load(): Promise<void> {
     const data = await api.get<ListResponse<VersionSummary>>(`/documents/${props.documentId}/versions`);
     versions.value = data.items;
     // Si el editor pide una versión concreta (por ejemplo, la enviada a
-    // aprobación), se compara esa; si no, la anterior con la actual.
+    // aprobación), se compara esa. Si no, la anterior con la actual, tomando
+    // como referencia los hitos y no los autoguardados.
     const preferred =
       props.initialVersion && data.items.some((item) => item.version === props.initialVersion)
         ? props.initialVersion
         : null;
-    const initial = preferred ?? data.items[1]?.version ?? data.items[0]?.version ?? null;
+    const milestonesOnly = data.items.filter((item) => item.kind !== 'auto');
+    const initial =
+      preferred ??
+      (milestonesOnly.length > 0
+        ? milestonesOnly[1]?.version ?? milestonesOnly[0]?.version
+        : data.items[0]?.version) ??
+      null;
     selected.value = initial;
     if (initial) await loadVersion(initial);
   } catch (error) {
@@ -108,30 +136,46 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
+      // Cada apertura vuelve a la vista de hitos, sin autoguardados.
+      showAll.value = false;
+      restoreConfirmOpen.value = false;
       void load();
       document.addEventListener('keydown', onKeydown);
     } else {
+      restoreConfirmOpen.value = false;
       document.removeEventListener('keydown', onKeydown);
     }
   },
 );
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') emit('close');
+  if (event.key !== 'Escape') return;
+  // La confirmación de restauración se cierra sola; el panel no debe hacerlo también.
+  if (restoreConfirmOpen.value) return;
+  emit('close');
 }
 
 onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
+
+/** Abre la confirmación; restaurar nunca se ejecuta con un solo clic. */
+function askRestore(): void {
+  if (!selected.value || !props.canRestore || isCurrent.value || restoring.value || !snapshot.value) {
+    return;
+  }
+  restoreConfirmOpen.value = true;
+}
 
 async function restore(): Promise<void> {
   if (!selected.value || restoring.value) return;
   restoring.value = true;
   try {
     await api.post(`/documents/${props.documentId}/restore/${selected.value}`);
-    toast.success('Se restauró la versión seleccionada');
+    restoreConfirmOpen.value = false;
+    toast.success('Volvió la versión elegida. Revísala y fírmala desde la app Firma.');
     emit('restored');
     emit('close');
   } catch (error) {
-    toast.failure(error, 'No se pudo restaurar');
+    toast.failure(error, 'No se pudo restaurar la versión');
   } finally {
     restoring.value = false;
   }
@@ -232,43 +276,58 @@ function versionTone(version: VersionEntry): string {
 
         <div v-else class="flex min-h-0 flex-1">
           <!-- Lista -->
-          <div class="w-[190px] shrink-0 overflow-y-auto border-r border-hairline bg-surface-muted/40">
-            <button
-              v-for="version in versions"
-              :key="version.id"
-              type="button"
-              :class="[
-                'block w-full border-b border-hairline px-3 py-2.5 text-left transition-colors',
-                selected === version.version ? 'bg-accent-soft/60' : 'hover:bg-surface-hover',
-              ]"
-              @click="loadVersion(version.version)"
-            >
-              <span class="flex items-start gap-1.5">
-                <component
-                  :is="versionIcon(version)"
-                  :class="['mt-0.5 size-3.5 shrink-0', versionTone(version)]"
-                />
-                <span class="min-w-0 flex-1">
-                  <span class="flex items-center justify-between gap-1">
-                    <span
-                      class="min-w-0 truncate text-[12.5px] font-medium leading-snug text-ink"
-                      :title="versionLabel(version)"
-                    >
-                      {{ versionLabel(version) }}
-                    </span>
-                    <span v-if="version.version === currentVersion" class="chip !h-4 shrink-0 !px-1.5 !text-[10px]">actual</span>
-                  </span>
-                  <span v-if="versionNote(version)" class="mt-0.5 block truncate text-[11px] text-ink-muted">
-                    {{ versionNote(version) }}
-                  </span>
-                  <span class="mt-0.5 block truncate text-[10.5px] text-ink-subtle">
-                    <span :title="`Versión ${version.version}`">v{{ version.version }}</span>
-                    <template v-if="version.authorName"> · {{ version.authorName }}</template>
-                  </span>
-                  <span class="block text-[10.5px] text-ink-subtle">{{ relativeTime(version.createdAt) }}</span>
+          <div class="flex w-[190px] shrink-0 flex-col border-r border-hairline bg-surface-muted/40">
+            <label class="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-2 text-[11.5px] font-medium text-ink-muted">
+              <input v-model="showAll" type="checkbox" class="accent-[var(--color-accent)]" @change="onShowAllChange" />
+              Ver todos los cambios
+            </label>
+            <div class="min-h-0 flex-1 overflow-y-auto">
+              <p
+                v-if="onlyAutos && !showAll"
+                class="flex items-start gap-1.5 px-3 py-4 text-[11.5px] leading-snug text-ink-muted"
+              >
+                <Info class="mt-0.5 size-3.5 shrink-0 text-ink-subtle" />
+                <span>
+                  Solo hay autoguardados. Activa «Ver todos los cambios» para consultarlos.
                 </span>
-              </span>
-            </button>
+              </p>
+              <button
+                v-for="version in visibleVersions"
+                :key="version.id"
+                type="button"
+                :class="[
+                  'block w-full border-b border-hairline px-3 py-2.5 text-left transition-colors',
+                  selected === version.version ? 'bg-accent-soft/60' : 'hover:bg-surface-hover',
+                ]"
+                @click="loadVersion(version.version)"
+              >
+                <span class="flex items-start gap-1.5">
+                  <component
+                    :is="versionIcon(version)"
+                    :class="['mt-0.5 size-3.5 shrink-0', versionTone(version)]"
+                  />
+                  <span class="min-w-0 flex-1">
+                    <span class="flex items-center justify-between gap-1">
+                      <span
+                        class="min-w-0 truncate text-[12.5px] font-medium leading-snug text-ink"
+                        :title="versionLabel(version)"
+                      >
+                        {{ versionLabel(version) }}
+                      </span>
+                      <span v-if="version.version === currentVersion" class="chip !h-4 shrink-0 !px-1.5 !text-[10px]">actual</span>
+                    </span>
+                    <span v-if="versionNote(version)" class="mt-0.5 block truncate text-[11px] text-ink-muted">
+                      {{ versionNote(version) }}
+                    </span>
+                    <span class="mt-0.5 block truncate text-[10.5px] text-ink-subtle">
+                      <span :title="`Versión ${version.version}`">v{{ version.version }}</span>
+                      <template v-if="version.authorName"> · {{ version.authorName }}</template>
+                    </span>
+                    <span class="block text-[10.5px] text-ink-subtle">{{ relativeTime(version.createdAt) }}</span>
+                  </span>
+                </span>
+              </button>
+            </div>
           </div>
 
           <!-- Detalle -->
@@ -361,7 +420,7 @@ function versionTone(version: VersionEntry): string {
             <footer class="flex items-center justify-between gap-2 border-t border-hairline px-4 py-3">
               <p
                 class="text-[11px] text-ink-subtle"
-                :title="selected ? `Versión v${selected} comparada con la actual (v${currentVersion})` : undefined"
+                :title="selected ? 'Comparando esta versión con la actual' : undefined"
               >
                 Comparando con la versión actual
               </p>
@@ -369,7 +428,7 @@ function versionTone(version: VersionEntry): string {
                 type="button"
                 class="btn btn-outline btn-sm"
                 :disabled="!canRestore || isCurrent || restoring || !snapshot"
-                @click="restore"
+                @click="askRestore"
               >
                 <RotateCcw class="size-3.5" />
                 {{ restoring ? 'Restaurando…' : 'Restaurar esta versión' }}
@@ -379,5 +438,36 @@ function versionTone(version: VersionEntry): string {
         </div>
       </aside>
     </Transition>
+
+    <BaseModal
+      :open="restoreConfirmOpen"
+      title="Volver a esta versión"
+      size="sm"
+      @close="restoreConfirmOpen = false"
+    >
+      <p class="text-[13.5px] leading-relaxed text-ink-muted">
+        Se descartarán los cambios posteriores a esta versión. Después tendrás que
+        revisarla y firmarla de nuevo desde la app.
+      </p>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-outline"
+          :disabled="restoring"
+          @click="restoreConfirmOpen = false"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="restoring"
+          @click="restore"
+        >
+          <RotateCcw v-if="!restoring" class="size-4" />
+          {{ restoring ? 'Restaurando…' : 'Volver a esta versión' }}
+        </button>
+      </template>
+    </BaseModal>
   </Teleport>
 </template>

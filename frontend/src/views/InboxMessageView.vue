@@ -9,6 +9,7 @@ import {
   Download,
   FileCode2,
   FileText,
+  History,
   Info,
   Loader2,
   Lock,
@@ -16,6 +17,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  Smartphone,
   TriangleAlert,
   X,
   XCircle,
@@ -29,6 +31,7 @@ import ExportAccessPanel from '@/components/documents/ExportAccessPanel.vue';
 import InboxStatusChip from '@/components/inbox/InboxStatusChip.vue';
 import AppShell from '@/components/layout/AppShell.vue';
 import BaseDropdown from '@/components/ui/BaseDropdown.vue';
+import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseSpinner from '@/components/ui/BaseSpinner.vue';
 import UserAvatar from '@/components/ui/UserAvatar.vue';
 import { useInboxBadge } from '@/composables/useInboxBadge';
@@ -136,6 +139,17 @@ const showQueue = computed(() => canApprove.value && pendingQueue.value.length >
 /** Versión en la que quedó el documento al restaurar el contenido enviado. */
 const restoredSentVersion = ref<number | null>(null);
 const restoringVersion = ref(false);
+/** Diálogo con los pasos para firmar desde la app. */
+const appHelpOpen = ref(false);
+/** Confirmación antes de descartar correcciones y volver a lo enviado. */
+const restoreConfirmOpen = ref(false);
+const editedByMe = computed(
+  () =>
+    Boolean(
+      message.value?.lastEditedById &&
+        auth.user?.id === message.value.lastEditedById,
+    ),
+);
 const versionChanged = computed(() => {
   if (!message.value) return false;
   // Restaurar crea una versión nueva con el contenido enviado: mientras nadie
@@ -362,10 +376,26 @@ async function exportDocument(format: 'pdf' | 'docx' | 'html'): Promise<void> {
   }
 }
 
+/** Abre el historial del documento; si se indica versión, la muestra. */
+function openHistory(version: number | null = null): void {
+  if (!message.value) return;
+  viewerExpanded.value = false;
+  void router.push({
+    name: 'document',
+    params: { id: message.value.document.id },
+    query: {
+      from: 'inbox',
+      message: message.value.id,
+      history: version ? String(version) : '1',
+    },
+  });
+}
+
 /** Devuelve el documento pendiente al contenido que se envió a aprobación. */
 async function restoreSentVersion(): Promise<void> {
   const current = message.value;
   if (!current || restoringVersion.value) return;
+  restoreConfirmOpen.value = false;
   restoringVersion.value = true;
   try {
     const result = await api.post<{ version: number }>(
@@ -373,9 +403,9 @@ async function restoreSentVersion(): Promise<void> {
     );
     restoredSentVersion.value = result?.version ?? null;
     await load();
-    toast.success('Se restauró la versión enviada. El documento vuelve a coincidir con lo que se envió.');
+    toast.success('Se recuperó la versión que se envió. El documento vuelve a coincidir con el envío.');
   } catch (error) {
-    toast.failure(error, 'No se pudo restaurar la versión enviada');
+    toast.failure(error, 'No se pudo recuperar la versión enviada');
   } finally {
     restoringVersion.value = false;
   }
@@ -532,8 +562,6 @@ onBeforeUnmount(() => {
             <span aria-hidden="true">·</span>
             <span>{{ formatDateTime(message.sentAt ?? message.createdAt) }}</span>
             <span aria-hidden="true">·</span>
-            <span title="Contenido que se envió a aprobación">Versión enviada</span>
-            <span aria-hidden="true">·</span>
             <span :title="recipientNames">{{ recipientCount }} destinatario{{ recipientCount === 1 ? '' : 's' }}</span>
           </div>
 
@@ -632,38 +660,54 @@ onBeforeUnmount(() => {
 
                 <div
                   v-if="versionChanged"
-                  class="mt-2 rounded-lg border border-warning/25 bg-warning-soft/40 px-2.5 py-2 text-[12.5px] leading-snug text-ink-muted"
+                  :class="[
+                    'mt-2 rounded-lg border px-2.5 py-2 text-[12.5px] leading-snug',
+                    editedByMe
+                      ? 'border-success/20 bg-success-soft/40 text-ink-muted'
+                      : 'border-warning/25 bg-warning-soft/40 text-ink-muted',
+                  ]"
                 >
-                  <p class="flex items-start gap-1.5">
+                  <p v-if="editedByMe" class="flex items-start gap-1.5">
+                    <CheckCircle2 class="mt-0.5 size-3.5 shrink-0 text-success" />
+                    <span>
+                      <strong class="font-medium text-ink">Corregido por ti.</strong>
+                      La firma se hará sobre esta versión.
+                    </span>
+                  </p>
+                  <p v-else class="flex items-start gap-1.5">
                     <Info class="mt-0.5 size-3.5 shrink-0 text-warning" />
                     <span>
-                      La solicitud cambió después del envío. Revisa el documento actual; puedes
-                      restaurar la versión enviada o firmar la versión actual desde la app.
+                      <strong class="font-medium text-ink">El documento tiene cambios desde el envío.</strong>
+                      Revisa esta versión antes de firmar.
                     </span>
+                  </p>
+                </div>
+
+                <div class="mt-3 rounded-lg border border-accent/20 bg-accent-soft/40 px-3 py-3">
+                  <p class="text-[12.5px] leading-snug text-ink-muted">
+                    La firma se realiza en la app Firma. Aquí solo revisas y corriges.
                   </p>
                   <button
                     type="button"
-                    class="btn btn-outline btn-sm mt-2 w-full"
-                    :disabled="restoringVersion"
-                    @click="restoreSentVersion"
+                    class="btn btn-primary mt-2 w-full"
+                    @click="appHelpOpen = true"
                   >
-                    <component
-                      :is="restoringVersion ? Loader2 : RotateCcw"
-                      :class="['size-3.5', restoringVersion ? 'animate-spin' : '']"
-                    />
-                    {{ restoringVersion ? 'Restaurando…' : 'Restaurar versión enviada' }}
+                    <Smartphone class="size-4" />
+                    Abrir en la app Firma
                   </button>
                 </div>
 
-                <div class="mt-3 rounded-lg border border-warning/20 bg-warning-soft/50 px-2.5 py-2 text-[12.5px] leading-snug text-ink-muted">
-                  <p class="flex items-start gap-1.5">
-                    <ShieldCheck class="mt-0.5 size-3.5 shrink-0 text-warning" />
-                    <span>
-                      La aprobación o el rechazo se realizan desde la
-                      <strong class="font-medium text-ink">aplicación móvil de firma</strong>.
-                    </span>
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  class="btn btn-outline mt-2 w-full justify-start"
+                  @click="openDocument"
+                >
+                  <Pencil class="size-4" />
+                  Corregir antes de firmar
+                </button>
+                <p class="mt-1 text-[12px] leading-snug text-ink-subtle">
+                  Puedes ajustar el documento y luego firmarlo desde la app.
+                </p>
 
                 <div
                   v-if="showQueue"
@@ -688,17 +732,47 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
 
-                <div class="mt-3 flex items-center justify-between gap-2 text-[12.5px]">
-                  <button
-                    type="button"
-                    class="font-medium text-accent hover:underline"
-                    @click="openDocument"
-                  >
-                    Corregir esta solicitud →
-                  </button>
+                <div class="mt-2 flex items-center justify-between gap-2">
+                  <BaseDropdown align="left" width="w-64">
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 text-[12.5px] font-medium text-ink-muted hover:text-ink"
+                      >
+                        Más opciones
+                        <ChevronDown class="size-3.5" />
+                      </button>
+                    </template>
+                    <template #content>
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="openHistory(message.documentVersion)"
+                      >
+                        <History class="size-4" />
+                        Ver la versión que se envió
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="openHistory()"
+                      >
+                        <FileText class="size-4" />
+                        Ver historial
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="restoreConfirmOpen = true"
+                      >
+                        <RotateCcw class="size-4" />
+                        Volver a la versión que se envió
+                      </button>
+                    </template>
+                  </BaseDropdown>
                   <span
                     class="grid size-5 cursor-help place-items-center rounded-full border border-hairline text-[11.5px] font-semibold text-ink-subtle"
-                    title="Atajos: E editar · N siguiente. La decisión se toma en la app móvil."
+                    title="Atajos: E editar · N siguiente. La firma se realiza en la app."
                   >?</span>
                 </div>
               </template>
@@ -1029,7 +1103,7 @@ onBeforeUnmount(() => {
             <div class="min-w-0">
               <p class="truncate text-[13px] font-semibold text-ink">{{ message.document.title }}</p>
               <p class="text-meta truncate">
-                {{ message.subject }} · Versión enviada
+                {{ message.subject }}
               </p>
             </div>
             <button
@@ -1060,15 +1134,24 @@ onBeforeUnmount(() => {
             <span
               :class="[
                 'mr-auto flex items-center gap-1.5 text-[13px]',
-                versionChanged ? 'font-medium text-warning' : 'text-ink-subtle',
+                versionChanged
+                  ? editedByMe
+                    ? 'font-medium text-success'
+                    : 'font-medium text-warning'
+                  : 'text-ink-subtle',
               ]"
             >
-              <TriangleAlert v-if="versionChanged" class="size-3.5 shrink-0" />
+              <CheckCircle2 v-if="versionChanged && editedByMe" class="size-3.5 shrink-0" />
+              <TriangleAlert v-else-if="versionChanged" class="size-3.5 shrink-0" />
               <template v-if="versionChanged">
-                La solicitud cambió después del envío. Revísala antes de firmar desde la app.
+                {{
+                  editedByMe
+                    ? 'Corrección guardada por ti. La firma se hará sobre esta versión.'
+                    : 'El documento tiene cambios desde el envío. Revísalo antes de firmar desde la app.'
+                }}
               </template>
               <template v-else>
-                {{ canApprove ? 'La aprobación o el rechazo se realizan desde la app móvil.' : 'Vista final del documento.' }}
+                {{ canApprove ? 'La firma se realiza en la app Firma.' : 'Vista final del documento.' }}
               </template>
             </span>
             <button
@@ -1076,13 +1159,10 @@ onBeforeUnmount(() => {
               type="button"
               class="btn btn-outline btn-sm"
               :disabled="restoringVersion"
-              @click="restoreSentVersion"
+              @click="restoreConfirmOpen = true"
             >
-              <component
-                :is="restoringVersion ? Loader2 : RotateCcw"
-                :class="['size-3.5', restoringVersion ? 'animate-spin' : '']"
-              />
-              {{ restoringVersion ? 'Restaurando…' : 'Restaurar versión enviada' }}
+              <RotateCcw class="size-3.5" />
+              Volver a la versión que se envió
             </button>
             <button
               v-if="emergencyEdit && !emergencyExpired"
@@ -1101,5 +1181,63 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
+    <BaseModal
+      :open="appHelpOpen"
+      title="Firmar en la app"
+      description="La firma solo se realiza en SirpefOffice Firma."
+      size="sm"
+      @close="appHelpOpen = false"
+    >
+      <ol class="space-y-2 text-[13px] leading-relaxed text-ink-muted">
+        <li>
+          <strong class="font-medium text-ink">1.</strong>
+          Abre <strong class="font-medium text-ink">SirpefOffice Firma</strong> en tu teléfono.
+        </li>
+        <li>
+          <strong class="font-medium text-ink">2.</strong>
+          Entra en <strong class="font-medium text-ink">Por aprobar</strong>.
+        </li>
+        <li>
+          <strong class="font-medium text-ink">3.</strong>
+          Abre este documento y pulsa <strong class="font-medium text-ink">Aprobar y firmar</strong>.
+        </li>
+      </ol>
+      <p class="mt-3 rounded-lg border border-hairline bg-surface-hover px-3 py-2 text-[12px] leading-snug text-ink-muted">
+        La web no aprueba ni firma: solo revisa y corrige. Si haces cambios aquí, la app te pedirá
+        revisar la versión actual antes de firmar.
+      </p>
+      <template #footer>
+        <button type="button" class="btn btn-primary" @click="appHelpOpen = false">
+          Entendido
+        </button>
+      </template>
+    </BaseModal>
+
+    <BaseModal
+      :open="restoreConfirmOpen"
+      title="Volver a la versión que se envió"
+      description="Se descartarán las correcciones y volverá el contenido del envío original."
+      size="sm"
+      @close="restoreConfirmOpen = false"
+    >
+      <p class="text-[13px] leading-relaxed text-ink-muted">
+        El documento volverá a ser el que envió
+        <strong class="font-medium text-ink">{{ message?.senderName ?? 'el remitente' }}</strong>.
+        Tendrás que revisarlo y firmarlo de nuevo desde la app.
+      </p>
+      <template #footer>
+        <button type="button" class="btn btn-outline" @click="restoreConfirmOpen = false">
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="restoringVersion"
+          @click="restoreSentVersion"
+        >
+          {{ restoringVersion ? 'Restaurando…' : 'Volver a la versión enviada' }}
+        </button>
+      </template>
+    </BaseModal>
   </AppShell>
 </template>
