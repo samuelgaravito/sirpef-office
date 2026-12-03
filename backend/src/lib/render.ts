@@ -14,6 +14,7 @@ import {
   chromeBandHeightMm,
   clampChromeWidth,
   editorExtensions,
+  formatVariableValue,
   PAGE_SIZES_CM,
   withEmptyParagraphHeights,
 } from '@sirpefoffice/shared';
@@ -45,20 +46,9 @@ function getPath(values: VariableValues, path: string): unknown {
 }
 
 export function formatValue(value: unknown, type?: string): string {
-  if (value === null || value === undefined) return '';
-  if (type === 'money') {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return String(value);
-    return n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  if (type === 'date' && typeof value === 'string') {
-    const d = new Date(value);
-    if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleDateString('es-PE', { day: '2-digit', month: 'long', year: 'numeric' });
-    }
-  }
-  if (Array.isArray(value)) return value.join(', ');
-  return String(value);
+  // Una sola implementación compartida con el editor: si cambia el formato,
+  // cambia a la vez en la decoración y en la vista previa/PDF.
+  return formatVariableValue(value, type);
 }
 
 /** Espacio duro: el HTML no lo colapsa y el texto conserva la alineación. */

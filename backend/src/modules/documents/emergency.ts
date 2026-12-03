@@ -326,6 +326,69 @@ export async function markEmergencyChanged(input: {
   });
 }
 
+/**
+ * Devuelve el documento a un estado firmable cuando la emergencia no dejó
+ * cambios netos pero sí llegó a guardar (y, por tanto, a superseder la firma
+ * y el envío anteriores). Se conserva el número y el contenido restaurado;
+ * el aprobador solo tiene que volver a firmar la versión actual.
+ */
+async function restoreSentStateAfterEmergency(input: {
+  user: AuthenticatedUser;
+  document: DocumentRow;
+  edit: typeof documentEmergencyEdits.$inferSelect;
+  reason: string;
+}): Promise<void> {
+  const now = new Date();
+
+  await db.transaction(async (tx) => {
+    if (input.edit.originalMessageId) {
+      await tx
+        .update(documentMessages)
+        .set({
+          status: 'sent',
+          documentVersion: input.document.version,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(documentMessages.id, input.edit.originalMessageId),
+            eq(documentMessages.status, 'superseded'),
+          ),
+        );
+    }
+
+    await tx
+      .update(documents)
+      .set({
+        status: 'sent',
+        lockedAt: input.edit.previousLockedAt ?? now,
+        lockedBy: input.edit.previousLockedBy ?? input.user.sub,
+        emergencyEditOpen: false,
+        updatedAt: now,
+      })
+      .where(eq(documents.id, input.document.id));
+  });
+
+  await logActivity(input.user.sub, 'document', input.document.id, 'emergency_edit_restored', {
+    emergencyEditId: input.edit.id,
+    messageId: input.edit.originalMessageId,
+    version: input.document.version,
+    reason: input.reason,
+  });
+
+  await publishDocumentEvent({
+    type: 'document.updated',
+    documentId: input.document.id,
+    documentTitle: input.document.title,
+    actorId: input.user.sub,
+    actorName: input.user.name,
+    version: input.document.version,
+    updatedAt: now.toISOString(),
+    change: 'status',
+    status: 'sent',
+  });
+}
+
 export async function finishEmergencyEdit(input: {
   user: AuthenticatedUser;
   documentId: string;
@@ -353,6 +416,8 @@ export async function finishEmergencyEdit(input: {
   const now = new Date();
 
   if (!changed) {
+    const hadSaves = document.version !== edit.previousVersion;
+
     await db
       .update(documentEmergencyEdits)
       .set({
@@ -361,11 +426,27 @@ export async function finishEmergencyEdit(input: {
         finishedAt: now,
         afterContentSha256: afterHash,
         resultVersion: document.version,
+        resultMessageId: hadSaves ? edit.originalMessageId : null,
         updatedAt: now,
       })
       .where(eq(documentEmergencyEdits.id, edit.id));
-    // El contenido volvió al original: se cierra la marca de emergencia para
-    // que el documento no quede bloqueado de forma irrecuperable.
+
+    if (hadSaves && edit.originalMessageId) {
+      // Hubo guardados y luego se volvió al contenido original. El envío y la
+      // firma ya estaban supersedidos: se restauran el envío y el estado
+      // bloqueado para que el aprobador pueda firmar de nuevo. Sin esto el
+      // documento quedaba en revisión sin ninguna solicitud pendiente.
+      await restoreSentStateAfterEmergency({
+        user: input.user,
+        document,
+        edit,
+        reason: 'Sin cambios netos',
+      });
+      return { changed: false, messageId: edit.originalMessageId, version: document.version };
+    }
+
+    // El contenido volvió al original sin haber llegado a guardar: se cierra
+    // la marca de emergencia sin tocar el envío ni la firma vigentes.
     await db
       .update(documents)
       .set({ emergencyEditOpen: false, updatedAt: now })
@@ -374,7 +455,7 @@ export async function finishEmergencyEdit(input: {
       emergencyEditId: edit.id,
       reason: 'Sin cambios',
     });
-    return { changed: false, messageId: null, version: document.version };
+    return { changed: false, messageId: edit.originalMessageId, version: document.version };
   }
 
   const [original] = edit.originalMessageId
@@ -492,10 +573,25 @@ export async function cancelEmergencyEdit(input: {
     .set({ status: 'cancelled', cancelledAt: now, finishedAt: now, updatedAt: now })
     .where(eq(documentEmergencyEdits.id, edit.id));
 
-  await logActivity(input.user.sub, 'document', document.id, 'emergency_edit_cancelled', {
-    emergencyEditId: edit.id,
-    reason: edit.reason,
-  });
+  if (document.version !== edit.previousVersion && edit.originalMessageId) {
+    // Se guardó y luego se volvió al contenido original: no se puede dejar el
+    // documento bloqueado ni supersedido sin salida. Se restaura el envío.
+    await restoreSentStateAfterEmergency({
+      user: input.user,
+      document,
+      edit,
+      reason: 'Cancelada con el contenido original',
+    });
+  } else {
+    await db
+      .update(documents)
+      .set({ emergencyEditOpen: false, updatedAt: now })
+      .where(eq(documents.id, document.id));
+    await logActivity(input.user.sub, 'document', document.id, 'emergency_edit_cancelled', {
+      emergencyEditId: edit.id,
+      reason: edit.reason,
+    });
+  }
   return { ok: true };
 }
 

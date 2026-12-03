@@ -14,6 +14,7 @@ import {
   FileText,
   GitCompareArrows,
   History,
+  Info,
   Loader2,
   Lock,
   MoreHorizontal,
@@ -23,6 +24,7 @@ import {
   Pencil,
   Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Send,
@@ -68,6 +70,7 @@ import {
 import { takeAiPrompt } from '@/lib/ai-prompt';
 import { errorMessage as explainError } from '@/lib/error-message';
 import { PaginationExtension } from '@/lib/pagination/extension';
+import type { ServerLayoutState } from '@/lib/pagination/layout';
 import {
   buildAutoDescription,
   clampChromeWidth,
@@ -78,7 +81,7 @@ import {
   emptyChrome,
   NUMBERING_MESSAGES,
   resolveBodyVariable,
-  variableValueText,
+  formatVariableValue,
 } from '@sirpefoffice/shared';
 import type {
   AiDraftMessage,
@@ -105,7 +108,11 @@ import {
   relativeTime,
 } from '@/lib/labels';
 import { normalizeRouteId } from '@/lib/routes';
-import { isBlankContent, readEditorContent } from '@/lib/editor-content';
+import {
+  isBlankContent,
+  readEditorContent,
+  setEditorContentWithoutHistory,
+} from '@/lib/editor-content';
 import { setPendingSend, takePendingSend } from '@/lib/editor-intent';
 import { VARIABLE_HIGHLIGHT_REFRESH, VariableHighlight } from '@/lib/variable-highlight';
 import { useAuthStore } from '@/stores/auth';
@@ -212,9 +219,9 @@ function draftStorageKey(): string {
   return `sirpef:doc-draft:${templateId.value ?? 'blank'}`;
 }
 
-function readLocalDraft(): LocalDraft | null {
+function readLocalDraft(key = draftStorageKey()): LocalDraft | null {
   try {
-    const raw = window.localStorage.getItem(draftStorageKey());
+    const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     return JSON.parse(raw) as LocalDraft;
   } catch {
@@ -244,6 +251,11 @@ function readContentForSave(): JSONContent | null {
 function persistLocalDraft(key = draftStorageKey()): void {
   const content = readContentForSave();
   if (!content) return;
+  // No pisar un borrador con contenido con un volcado vacío accidental.
+  if (isBlankContent(content)) {
+    const existing = readLocalDraft(key);
+    if (existing && !isBlankContent(existing.content)) return;
+  }
   try {
     const draft: LocalDraft = {
       version: DRAFT_VERSION,
@@ -403,6 +415,16 @@ const saving = ref(false);
 const dirty = ref(false);
 const lastSavedAt = ref<Date | null>(null);
 const conflict = ref(false);
+/**
+ * Última versión confirmada en el servidor. Sirve para detectar un vaciado
+ * accidental del editor (por ejemplo, deshacer hasta el documento inicial) y
+ * ofrecer restaurarlo antes de guardar en blanco.
+ */
+const lastPersistedContent = shallowRef<JSONContent | null>(null);
+/** Aviso visible: el editor está vacío pero la versión guardada no. */
+const blankSaveWarning = ref(false);
+/** Permite el guardado en blanco que el usuario ha confirmado explícitamente. */
+let allowBlankSaveOnce = false;
 /** Aviso de cambio remoto que no se aplicó por tener trabajo local o un modal abierto. */
 const liveNotice = ref<{ actorName: string; version: number; locked: boolean } | null>(null);
 const remoteDeleted = ref(false);
@@ -602,8 +624,27 @@ const canEdit = computed(
 const canReview = computed(() =>
   Boolean(reviewMessage.value?.canApprove && pendingMessage.value && !locked.value),
 );
-const reviewVersionChanged = computed(() =>
-  Boolean(reviewMessage.value && reviewMessage.value.documentVersion !== version.value),
+/** Restauración aplicada a una solicitud concreta (mensaje + versión nueva). */
+const restoredReview = ref<{ messageId: string; version: number } | null>(null);
+const restoringReviewVersion = ref(false);
+const restoreReviewConfirmOpen = ref(false);
+const reviewVersionChanged = computed(() => {
+  if (!reviewMessage.value) return false;
+  // Restaurar el contenido enviado crea una versión nueva: el número cambia,
+  // pero ya no hay nada distinto que revisar.
+  if (
+    restoredReview.value?.messageId === reviewMessage.value.id &&
+    restoredReview.value.version === version.value
+  ) {
+    return false;
+  }
+  return reviewMessage.value.documentVersion !== version.value;
+});
+/** La corrección que hay ahora la guardó el propio aprobador. */
+const reviewEditedByMe = computed(
+  () =>
+    Boolean(reviewMessage.value?.lastEditedById) &&
+    reviewMessage.value?.lastEditedById === auth.user?.id,
 );
 const reviewRecipientNames = computed(
   () => reviewMessage.value?.recipients.map((recipient) => recipient.name).join(', ') ?? '',
@@ -611,6 +652,37 @@ const reviewRecipientNames = computed(
 const approveSentVersion = computed(() =>
   sendMode.value === 'approve' ? (reviewMessage.value?.documentVersion ?? null) : null,
 );
+
+/**
+ * Devuelve el documento al contenido que se envió a aprobación. Es la salida
+ * segura cuando una corrección posterior dejó el documento vacío o distinto:
+ * el aprobador recupera la versión enviada y luego firma la versión actual.
+ */
+async function restoreReviewSentVersion(): Promise<void> {
+  const message = reviewMessage.value;
+  const id = documentId.value;
+  if (!message || !id || restoringReviewVersion.value) return;
+
+  restoringReviewVersion.value = true;
+  try {
+    const result = await api.post<{ version: number }>(
+      `/documents/${id}/restore/${message.documentVersion}`,
+      {},
+    );
+    await load();
+    restoredReview.value = result
+      ? { messageId: message.id, version: result.version }
+      : null;
+    restoreReviewConfirmOpen.value = false;
+    toast.success(
+      'Volvió la versión que se envió. Revísala y fírmala desde la app Firma.',
+    );
+  } catch (error) {
+    toast.failure(error, 'No se pudo restaurar la versión enviada');
+  } finally {
+    restoringReviewVersion.value = false;
+  }
+}
 
 /** Los estados finales solo los asigna el flujo de bandeja. */
 const manualStatusOptions = (
@@ -679,7 +751,9 @@ function resolveEditorVariable(variableKey: string): { text: string; title?: str
   }
 
   const value = valueAtPath(data.value, variableKey);
-  const text = variableValueText(value);
+  // El servidor interpola con `formatVariableValue` (importes, fechas…): la
+  // decoración debe medir exactamente el mismo texto que el PDF.
+  const text = formatVariableValue(value);
   // Una variable sin valor debe seguir viéndose como {{CLAVE}} para que el
   // usuario sepa qué falta; ocultarla produce huecos invisibles en el texto.
   return text.trim() ? { text } : null;
@@ -714,6 +788,11 @@ const editor = useEditor({
   },
   onUpdate: () => {
     syncEditorContent();
+    // Si el usuario vuelve a escribir contenido, el aviso de vaciado deja de
+    // aplicar y el autoguardado puede continuar con normalidad.
+    if (blankSaveWarning.value && !isBlankContent(currentContent.value)) {
+      blankSaveWarning.value = false;
+    }
     markDirty();
   },
   onFocus: () => {
@@ -763,6 +842,138 @@ function goToOutline(pos: number): void {
   const instance = editor.value;
   if (!instance) return;
   instance.chain().focus().setTextSelection(pos + 1).scrollIntoView().run();
+}
+
+/* ─────────────── Protección contra guardar un documento vacío ─────────────── */
+
+/** Referencia a la hoja para pedirle que recalcule la paginación. */
+const documentSheet = ref<{ refreshPagination: () => void } | null>(null);
+
+/**
+ * Fuerza el recálculo de la paginación tras cargar contenido o cambiar el
+ * diseño/cabecera/pie. `nextTick` deja que Vue aplique el nuevo DOM antes de
+ * medir las franjas de la hoja.
+ */
+function refreshSheetPagination(): void {
+  void nextTick(() => {
+    documentSheet.value?.refreshPagination();
+  });
+}
+
+/* ─────────── Layout de paginación medido por el servidor ─────────── */
+
+const LAYOUT_DEBOUNCE_MS = 400;
+const serverLayout = ref<ServerLayoutState | null>(null);
+let layoutTimer: number | undefined;
+let layoutGeneration = 0;
+
+function cancelScheduledLayout(): void {
+  if (layoutTimer !== undefined) {
+    window.clearTimeout(layoutTimer);
+    layoutTimer = undefined;
+  }
+}
+
+/**
+ * Programa la petición del layout real (Chrome). Cada programación invalida
+ * la anterior: una respuesta de un contenido o documento viejo no puede pisar
+ * el layout actual del editor.
+ */
+function scheduleServerLayout(delay = LAYOUT_DEBOUNCE_MS): void {
+  cancelScheduledLayout();
+  layoutGeneration += 1;
+  const generation = layoutGeneration;
+
+  // Sin fila en la base de datos no hay endpoint al que pedir el layout; el
+  // documento nuevo sigue usando el motor local.
+  if (isNew.value || !documentId.value) {
+    serverLayout.value = null;
+    return;
+  }
+
+  layoutTimer = window.setTimeout(() => {
+    layoutTimer = undefined;
+    void requestServerLayout(generation);
+  }, delay);
+}
+
+async function requestServerLayout(generation: number): Promise<void> {
+  const id = documentId.value;
+  const instance = editor.value;
+  if (!id || !instance || instance.isDestroyed || generation !== layoutGeneration) return;
+
+  try {
+    const response = await api.post<ServerLayoutState>(`/documents/${id}/layout`, {
+      content: readEditorContent(instance),
+      // `chromeValues` incluye `numero_documento`: el servidor debe paginar
+      // con el mismo texto que muestra el editor (el número real o el previsto).
+      data: chromeValues.value,
+      title: title.value.trim() || 'Sin título',
+      chrome: {
+        header: headerConfig.value,
+        footer: footerConfig.value,
+        headerSource: headerSource.value,
+        footerSource: footerSource.value,
+      },
+    });
+
+    if (generation !== layoutGeneration) return;
+    serverLayout.value = response;
+  } catch {
+    // Un fallo de layout no se muestra al usuario: el motor local mide el DOM
+    // y sigue paginando mientras el servidor no responda un layout válido.
+    if (generation !== layoutGeneration) return;
+    serverLayout.value = null;
+  }
+}
+
+// Al cambiar de documento se descarta el layout anterior antes de que llegue
+// el del documento nuevo.
+watch(documentId, () => {
+  cancelScheduledLayout();
+  layoutGeneration += 1;
+  serverLayout.value = null;
+});
+
+// Cualquier cambio que altere el reparto de bloques invalida el layout.
+// `docNumber`/`numberingPreview` entran porque `chromeValues` (el texto de
+// `numero_documento`) forma parte del contenido que mide el servidor.
+watch(
+  [currentContent, title, headerConfig, footerConfig, design, docNumber, numberingPreview],
+  () => scheduleServerLayout(),
+);
+watch(data, () => scheduleServerLayout(), { deep: true });
+
+// El diseño, la cabecera y el pie cambian los márgenes útiles de la hoja:
+// hay que recalcular los cortes de página cuando cualquiera de ellos cambia.
+watch([design, headerConfig, footerConfig], () => refreshSheetPagination());
+
+/** Vuelve a poner en el editor la última versión confirmada por el servidor. */
+function restorePersistedContent(): void {
+  const content = lastPersistedContent.value;
+  const instance = editor.value;
+  if (!content || !instance || instance.isDestroyed) return;
+
+  setEditorContentWithoutHistory(instance, content);
+  instance.commands.setTextSelection(1);
+  syncEditorContent();
+  refreshVariableDecorations();
+  window.clearTimeout(saveTimer);
+  dirty.value = false;
+  blankSaveWarning.value = false;
+  allowBlankSaveOnce = false;
+  refreshSheetPagination();
+  toast.success('Se restauró la última versión guardada');
+}
+
+/** El usuario confirma que quiere persistir el documento vacío. */
+async function saveBlankAnyway(): Promise<void> {
+  allowBlankSaveOnce = true;
+  blankSaveWarning.value = false;
+  const saved = await save(false, documentId.value);
+  // Si no llegó a guardarse (sin permisos, editor no listo, error de red) se
+  // vuelve a armar la guardia para no persistir vacío sin confirmación.
+  if (!saved) allowBlankSaveOnce = false;
 }
 
 function closeAssistant(): void {
@@ -922,7 +1133,7 @@ function chromeEditorFor(kind: ChromeKind) {
 
 function setChromeContent(kind: ChromeKind, content: JSONContent): void {
   syncingChrome = true;
-  chromeEditorFor(kind)?.commands.setContent(content, { emitUpdate: false });
+  setEditorContentWithoutHistory(chromeEditorFor(kind), content);
   queueMicrotask(() => {
     syncingChrome = false;
   });
@@ -1081,11 +1292,15 @@ async function load(): Promise<void> {
     ownerName.value = response.document.ownerName;
     lastSavedAt.value = new Date(response.document.updatedAt);
 
-    editor.value?.commands.setContent(response.document.content, { emitUpdate: false });
+    lastPersistedContent.value = structuredClone(response.document.content);
+    blankSaveWarning.value = false;
+    allowBlankSaveOnce = false;
+    setEditorContentWithoutHistory(editor.value, response.document.content);
     editor.value?.commands.setTextSelection(1);
     editor.value?.setEditable(canEdit.value, false);
     syncEditorContent();
     refreshVariableDecorations();
+    refreshSheetPagination();
 
     inheritedChrome.value = response.inheritedChrome;
     headerConfig.value = structuredClone(response.chrome.header);
@@ -1106,6 +1321,8 @@ async function load(): Promise<void> {
     remoteDeleted.value = false;
     remoteRevoked.value = false;
     void loadReviewMessage();
+    // Con el documento y las bandas ya cargados se pide el layout real.
+    scheduleServerLayout();
     // Si el envío venía pedido desde la vista «nueva», ahora que el documento
     // ya tiene id se abre el diálogo sin que el usuario tenga que repetir el clic.
     consumePendingSend();
@@ -1171,6 +1388,8 @@ async function hydrateNewDocument(): Promise<void> {
   docNumber.value = null;
   numberingPreview.value = null;
   conflict.value = false;
+  blankSaveWarning.value = false;
+  allowBlankSaveOnce = false;
 
   const draft = readLocalDraft();
 
@@ -1210,7 +1429,7 @@ async function hydrateNewDocument(): Promise<void> {
 
       const body = legacyBlankDraft ? template.body : (draft?.content ?? template.body);
 
-      editor.value?.commands.setContent(body, { emitUpdate: false });
+      setEditorContentWithoutHistory(editor.value, body);
     } else {
       title.value = draft?.title ?? 'Documento sin título';
       description.value = draft?.description ?? '';
@@ -1234,7 +1453,7 @@ async function hydrateNewDocument(): Promise<void> {
       const blankBody = legacyBlankDraft
         ? BLANK_CONTENT
         : (draft?.content ?? BLANK_CONTENT);
-      editor.value?.commands.setContent(blankBody, { emitUpdate: false });
+      setEditorContentWithoutHistory(editor.value, blankBody);
     }
 
     editor.value?.commands.setTextSelection(1);
@@ -1243,7 +1462,11 @@ async function hydrateNewDocument(): Promise<void> {
     footerEditor.value?.setEditable(false, false);
     syncEditorContent();
     refreshVariableDecorations();
+    refreshSheetPagination();
     activeChrome.value = 'body';
+    // Un documento nuevo no tiene endpoint de layout; esto limpia cualquier
+    // layout heredado de la navegación anterior y deja el motor local.
+    scheduleServerLayout();
 
     dirty.value = Boolean(draft);
     lastSavedAt.value = draft ? new Date(draft.savedAt) : null;
@@ -1295,6 +1518,9 @@ async function materialize(
     });
 
     const created = response.document;
+    lastPersistedContent.value = structuredClone(content);
+    blankSaveWarning.value = false;
+    allowBlankSaveOnce = false;
 
     // La conversación del asistente sobrevive a la materialización: se mueve
     // de la clave de «documento nuevo» a la del documento ya creado.
@@ -1404,6 +1630,20 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
     return false;
   }
 
+  // Un documento que estaba guardado con contenido no debe persistirse vacío
+  // por accidente (por ejemplo, al deshacer hasta el documento inicial). El
+  // aviso se muestra una sola vez aunque el autoguardado vuelva a intentarlo.
+  if (
+    !allowBlankSaveOnce &&
+    isBlankContent(content) &&
+    lastPersistedContent.value !== null &&
+    !isBlankContent(lastPersistedContent.value)
+  ) {
+    blankSaveWarning.value = true;
+    saving.value = false;
+    return false;
+  }
+
   try {
     const response = await api.put<{ version: number; updatedAt: string }>(
       `/documents/${targetId}/content`,
@@ -1422,9 +1662,15 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
 
     version.value = response.version;
     lastSavedAt.value = new Date(response.updatedAt);
+    lastPersistedContent.value = structuredClone(content);
     dirty.value = false;
     conflict.value = false;
     aiApplied.value = false;
+    blankSaveWarning.value = false;
+
+    // El servidor acaba de persistir este contenido: su medición es la que
+    // debe mandar en la paginación del editor.
+    scheduleServerLayout();
 
     if (checkpoint) toast.success('Punto de control guardado');
     return true;
@@ -1463,6 +1709,7 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
     }
     return false;
   } finally {
+    allowBlankSaveOnce = false;
     saving.value = false;
   }
 }
@@ -1844,6 +2091,7 @@ function applyAiDraft(draft: AiDraftResult['document']): void {
   data.value = { ...draft.data };
   editor.value?.commands.setContent(draft.content, { emitUpdate: false });
   syncEditorContent();
+  refreshSheetPagination();
   previewHtml.value = '';
   dirty.value = true;
   markDirty();
@@ -2144,7 +2392,10 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   ownerName.value = response.document.ownerName;
   lastSavedAt.value = new Date(response.document.updatedAt);
 
-  editor.value?.commands.setContent(response.document.content, { emitUpdate: false });
+  lastPersistedContent.value = structuredClone(response.document.content);
+  blankSaveWarning.value = false;
+  allowBlankSaveOnce = false;
+  setEditorContentWithoutHistory(editor.value, response.document.content);
   if (selection) {
     const size = editor.value?.state.doc.content.size ?? 1;
     const from = Math.max(1, Math.min(selection.from, size));
@@ -2153,6 +2404,7 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   }
   editor.value?.setEditable(canEdit.value, false);
   syncEditorContent();
+  refreshSheetPagination();
 
   inheritedChrome.value = response.inheritedChrome;
   headerConfig.value = structuredClone(response.chrome.header);
@@ -2164,6 +2416,9 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   headerEditor.value?.setEditable(canEdit.value && chromeOpen.value, false);
   footerEditor.value?.setEditable(canEdit.value && chromeOpen.value, false);
   activeChrome.value = 'body';
+
+  // El documento cambió (recarga remota): se vuelve a medir en el servidor.
+  scheduleServerLayout();
 
   dirty.value = false;
   conflict.value = false;
@@ -2323,6 +2578,18 @@ onMounted(async () => {
     return;
   } else {
     await load();
+  }
+
+  // La bandeja puede pedir abrir el historial en una versión concreta:
+  // `/documents/<id>?history=5`. Sin número, se abre en la versión actual.
+  if (route.query.history !== undefined && documentId.value) {
+    const requested = Number.parseInt(String(route.query.history), 10);
+    const id = documentId.value;
+    const query = { ...route.query };
+    delete query.history;
+    await router.replace({ name: 'document', params: { id }, query });
+    openHistory(Number.isInteger(requested) && requested > 0 ? requested : version.value);
+    await nextTick();
   }
 
   // Un documento recién creado puede pedir la vista previa desde la URL.
@@ -2734,80 +3001,37 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Panel de revisión del envío pendiente -->
-    <div v-if="pendingMessage && !locked" class="border-b border-warning/20 bg-warning-soft/50">
+    <div v-if="pendingMessage && !locked" class="border-b border-hairline bg-surface">
       <!-- Jefe / aprobador -->
-      <div v-if="auth.isAdmin" class="flex flex-wrap items-start gap-3 px-4 py-3 text-[13.5px]">
-        <ShieldCheck class="mt-0.5 size-5 shrink-0 text-warning" />
+      <div v-if="auth.isAdmin" class="flex flex-wrap items-center gap-2 px-4 py-2 text-[12.5px]">
+        <CheckCircle2
+          v-if="reviewVersionChanged && reviewEditedByMe"
+          class="size-4 shrink-0 text-success"
+        />
+        <Info
+          v-else-if="reviewVersionChanged"
+          class="size-4 shrink-0 text-warning"
+        />
+        <ShieldCheck v-else class="size-4 shrink-0 text-ink-subtle" />
+
         <div class="min-w-0 flex-1">
-          <p class="font-semibold text-ink">Revisión de envío</p>
-
-          <p v-if="reviewLoading" class="mt-0.5 flex items-center gap-1.5 text-ink-muted">
+          <p v-if="reviewLoading" class="flex items-center gap-1.5 text-ink-muted">
             <Loader2 class="size-3.5 animate-spin" />
-            Cargando detalles de la solicitud…
+            Revisión de envío · cargando…
           </p>
-
-          <template v-else-if="reviewMessage">
-            <p class="mt-0.5 text-ink-muted">
-              Enviado por
-              <strong class="font-medium text-ink">{{ reviewMessage.senderName }}</strong>
-              · {{ formatDateTime(reviewMessage.createdAt) }}
-            </p>
-            <p class="mt-1 font-medium text-ink">{{ reviewMessage.subject }}</p>
-
-            <p v-if="reviewVersionChanged" class="mt-1 flex items-center gap-1 font-medium text-danger">
-              <TriangleAlert class="size-3.5 shrink-0" />
-              El documento cambió desde el envío (v{{ reviewMessage.documentVersion }} → v{{ version }}).
-            </p>
-
-            <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <button
-                type="button"
-                class="text-[12.5px] font-medium text-accent hover:underline"
-                @click="reviewExpanded = !reviewExpanded"
-              >
-                {{ reviewExpanded ? 'Ocultar detalles' : 'Ver detalles del mensaje' }}
-              </button>
-              <RouterLink
-                :to="{ name: 'inbox-message', params: { id: reviewMessage.id } }"
-                class="text-[12.5px] font-medium text-ink-muted hover:text-ink"
-              >
-                Ver mensaje completo
-              </RouterLink>
-              <button
-                v-if="reviewVersionChanged"
-                type="button"
-                class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline"
-                @click="openHistory(reviewMessage.documentVersion)"
-              >
-                <GitCompareArrows class="size-3.5" />
-                Ver cambios
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline"
-                @click="togglePreview()"
-              >
-                <Eye class="size-3.5" />
-                {{ previewMode ? 'Volver a editar' : 'Ver resultado final' }}
-              </button>
-            </div>
-
-            <div v-if="reviewExpanded" class="mt-2 rounded-lg border border-warning/20 bg-surface/80 px-3 py-2 text-[12px]">
-              <p v-if="reviewMessage.body" class="whitespace-pre-wrap text-ink-muted">
-                {{ reviewMessage.body }}
-              </p>
-              <p :class="['mt-1 text-ink-subtle', reviewMessage.body ? '' : 'mt-0']">
-                <span class="font-medium text-ink-muted">Para:</span>
-                {{ reviewRecipientNames || 'Sin destinatarios' }}
-              </p>
-              <p class="mt-0.5 text-ink-subtle">
-                <span class="font-medium text-ink-muted">Versión enviada:</span>
-                v{{ reviewMessage.documentVersion }}
-              </p>
-            </div>
-          </template>
-
-          <p v-else class="mt-0.5 text-ink-muted">
+          <p v-else-if="reviewMessage" class="truncate text-ink-muted">
+            <span class="font-semibold text-ink">Revisión de envío</span>
+            <template v-if="reviewVersionChanged">
+              ·
+              <span :class="reviewEditedByMe ? 'font-medium text-success' : 'font-medium text-warning'">
+                {{ reviewEditedByMe ? 'Corregido por ti' : 'Cambios de otra persona' }}
+              </span>
+              <template v-if="reviewMessage.lastEditedAt">
+                · {{ formatDateTime(reviewMessage.lastEditedAt) }}
+              </template>
+            </template>
+          </p>
+          <p v-else class="text-ink-muted">
             No se pudieron cargar los detalles.
             <RouterLink
               :to="{ name: 'inbox-message', params: { id: pendingMessage.id } }"
@@ -2818,14 +3042,84 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <p class="max-w-[260px] rounded-lg border border-warning/20 bg-surface/80 px-3 py-2 text-[12.5px] leading-snug text-ink-muted">
-          La aprobación o el rechazo se realizan desde la
-          <strong class="font-medium text-ink">aplicación móvil de firma</strong>.
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline"
+          @click="togglePreview()"
+        >
+          <Eye class="size-3.5" />
+          {{ previewMode ? 'Volver a editar' : 'Ver resultado final' }}
+        </button>
+
+        <BaseDropdown v-if="reviewMessage" align="right" width="w-56">
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-[12.5px] font-medium text-ink-muted hover:text-ink"
+            >
+              Más
+              <ChevronDown class="size-3.5" />
+            </button>
+          </template>
+          <template #content>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="reviewExpanded = !reviewExpanded"
+            >
+              <FileText class="size-4" />
+              {{ reviewExpanded ? 'Ocultar detalles' : 'Ver detalles del mensaje' }}
+            </button>
+            <RouterLink
+              :to="{ name: 'inbox-message', params: { id: reviewMessage.id } }"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+            >
+              <Send class="size-4" />
+              Ver mensaje completo
+            </RouterLink>
+            <button
+              v-if="reviewVersionChanged"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="openHistory(reviewMessage.documentVersion)"
+            >
+              <GitCompareArrows class="size-4" />
+              Ver qué cambió
+            </button>
+            <button
+              v-if="reviewVersionChanged"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="restoreReviewConfirmOpen = true"
+            >
+              <RotateCcw class="size-4" />
+              Volver a la versión que se envió
+            </button>
+          </template>
+        </BaseDropdown>
+      </div>
+
+      <div
+        v-if="auth.isAdmin && reviewExpanded && reviewMessage"
+        class="border-t border-hairline px-4 py-2 text-[12px] text-ink-muted"
+      >
+        <p>
+          Enviado por
+          <strong class="font-medium text-ink">{{ reviewMessage.senderName }}</strong>
+          · {{ formatDateTime(reviewMessage.createdAt) }}
+        </p>
+        <p class="mt-0.5 font-medium text-ink">{{ reviewMessage.subject }}</p>
+        <p v-if="reviewMessage.body" class="mt-1 whitespace-pre-wrap">
+          {{ reviewMessage.body }}
+        </p>
+        <p class="mt-1 text-ink-subtle">
+          <span class="font-medium text-ink-muted">Para:</span>
+          {{ reviewRecipientNames || 'Sin destinatarios' }}
         </p>
       </div>
 
       <!-- Remitente / otros usuarios -->
-      <div v-else class="flex flex-wrap items-center gap-2 px-4 py-2 text-[13.5px] text-ink-muted">
+      <div v-if="!auth.isAdmin" class="flex flex-wrap items-center gap-2 px-4 py-2 text-[13.5px] text-ink-muted">
         <Send class="size-4 shrink-0 text-warning" />
         <span class="flex-1">
           Este documento tiene un envío pendiente de aprobación.
@@ -2967,6 +3261,27 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <!-- Aviso: el editor quedó vacío pero hay una versión guardada con contenido -->
+    <div
+      v-if="blankSaveWarning"
+      class="flex flex-wrap items-center gap-3 border-b border-warning/25 bg-warning-soft/60 px-4 py-2.5 text-[13px] text-ink"
+    >
+      <TriangleAlert class="size-4 shrink-0 text-warning" />
+      <div class="min-w-0 flex-1">
+        <p class="font-semibold text-warning">El documento quedó vacío</p>
+        <p class="mt-0.5 text-[12px] text-ink-muted">
+          No se guardó en blanco para no perder la última versión. Restaura lo que estaba
+          guardado o confirma que quieres guardar el documento vacío.
+        </p>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" @click="restorePersistedContent">
+        Restaurar lo guardado
+      </button>
+      <button type="button" class="btn btn-primary btn-sm" @click="saveBlankAnyway">
+        Guardar vacío igualmente
+      </button>
+    </div>
+
     <!-- Barra de herramientas -->
     <EditorToolbar
       v-if="activeEditor && !previewMode && !locked"
@@ -3032,6 +3347,7 @@ onBeforeUnmount(() => {
             :class="!assistantOpen ? 'pb-44' : 'pb-16'"
           >
             <DocumentSheet
+              ref="documentSheet"
               :editor="editor ?? null"
               :design="design"
               :header="{
@@ -3051,6 +3367,7 @@ onBeforeUnmount(() => {
               :editable="canEdit"
               :watermark="documentWatermark(status)"
               :active-chrome="activeChrome"
+              :server-layout="serverLayout"
               @toggle="toggleChrome"
               @height="setChromeHeight"
               @width="setChromeWidth"
@@ -3215,8 +3532,7 @@ onBeforeUnmount(() => {
             </div>
 
             <p class="text-meta mt-1.5">
-              Versión enviada: v{{ lastRejection.documentVersion }} ·
-              {{ lastRejection.recipientIds.length }} destinatario{{ lastRejection.recipientIds.length === 1 ? '' : 's' }}
+              Lo que enviaste · {{ lastRejection.recipientIds.length }} destinatario{{ lastRejection.recipientIds.length === 1 ? '' : 's' }}
             </p>
 
             <p v-if="!lastRejection.allowSenderEdit" class="mt-1.5 text-[13px] text-ink-muted">
@@ -3495,6 +3811,38 @@ onBeforeUnmount(() => {
       <p v-else class="text-[13px] leading-relaxed text-ink-muted">
         Guarda el documento para desbloquear la exportación.
       </p>
+    </BaseModal>
+
+    <BaseModal
+      :open="restoreReviewConfirmOpen"
+      title="Volver a la versión que se envió"
+      size="sm"
+      @close="restoreReviewConfirmOpen = false"
+    >
+      <p class="text-[13.5px] leading-relaxed text-ink-muted">
+        Se descartarán las correcciones y volverá el documento que envió el remitente.
+        Tendrás que firmarlo de nuevo.
+      </p>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-outline"
+          :disabled="restoringReviewVersion"
+          @click="restoreReviewConfirmOpen = false"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="restoringReviewVersion"
+          @click="restoreReviewSentVersion"
+        >
+          <Loader2 v-if="restoringReviewVersion" class="size-4 animate-spin" />
+          <RotateCcw v-else class="size-4" />
+          {{ restoringReviewVersion ? 'Restaurando…' : 'Volver a la versión enviada' }}
+        </button>
+      </template>
     </BaseModal>
 
     <div v-if="!canEdit" class="pointer-events-none fixed bottom-4 left-1/2 z-40 -translate-x-1/2">

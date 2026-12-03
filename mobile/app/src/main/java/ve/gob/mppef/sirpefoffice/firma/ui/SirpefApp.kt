@@ -143,6 +143,7 @@ fun SirpefApp(viewModel: MainViewModel, activity: FragmentActivity) {
                     onApprove = viewModel::approveAndSign,
                     onRetry = viewModel::retrySign,
                     onCertificate = viewModel::openCertificate,
+                    onRefreshPreview = viewModel::refreshSelectedPreview,
                     onDecision = viewModel::chooseDecision,
                     onReject = viewModel::rejectDocument,
                     onRejectReason = viewModel::setRejectReason,

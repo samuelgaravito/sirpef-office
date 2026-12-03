@@ -205,6 +205,7 @@ async function main(): Promise<void> {
       .values({
         documentId: document.id,
         senderId: signer.id,
+        approverId: signer.id,
         subject: 'Solicitud de aprobación de prueba',
         body: 'Aprueba y firma este documento de prueba.',
         status: 'pending_approval',
@@ -217,6 +218,46 @@ async function main(): Promise<void> {
       messageId: message.id,
       userId: signer.id,
     });
+
+    // El aprobador corrige el documento pendiente. La versión enviada del
+    // mensaje queda inmutable, pero la app firma la versión actual y no debe
+    // fallar con un 409 por la versión que traía la lista.
+    const corrected = await call<{ version: number }>(
+      app,
+      `/api/documents/${document.id}/content`,
+      token,
+      'PUT',
+      {
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Documento de prueba para la firma electrónica móvil. Corregido por el aprobador.',
+                },
+              ],
+            },
+          ],
+        },
+        title: document.title,
+        description: document.description,
+        data: {},
+        expectedVersion: 1,
+      },
+    );
+    assert(corrected.status === 200 && corrected.body.version === 2, 'El aprobador corrige el pendiente');
+    const [sentSnapshot] = await db
+      .select({ documentVersion: documentMessages.documentVersion })
+      .from(documentMessages)
+      .where(eq(documentMessages.id, message.id))
+      .limit(1);
+    assert(
+      sentSnapshot?.documentVersion === 1,
+      'La versión enviada original sigue inmutable tras la corrección',
+    );
 
     const { publicKey, privateKey } = generateKeyPairSync('ec', {
       namedCurve: 'prime256v1',
@@ -296,6 +337,40 @@ async function main(): Promise<void> {
     });
     assert(challenge.status === 200, 'Se crea el desafío de firma');
 
+    // La app usa estas cabeceras para saber si la vista previa que muestra
+    // sigue siendo la versión que se va a firmar.
+    const preview = await app.inject({
+      method: 'GET',
+      url: `/api/documents/${document.id}/pdf`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert(preview.statusCode === 200, 'La vista previa del documento se descarga');
+    assert(
+      preview.headers['x-document-version'] === String(challenge.body.version),
+      'La cabecera X-Document-Version coincide con el desafío',
+    );
+    assert(
+      preview.headers['x-content-sha256'] === challenge.body.contentSha256,
+      'La cabecera X-Content-Sha256 coincide con el contenido firmado',
+    );
+    assert(
+      String(preview.headers['cache-control'] ?? '').includes('no-store'),
+      'La vista previa no se cachea en el cliente',
+    );
+
+    const previewMeta = await call<{ version: number; contentSha256: string }>(
+      app,
+      `/api/mobile/documents/${document.id}/preview-meta`,
+      token,
+      'GET',
+    );
+    assert(
+      previewMeta.status === 200 &&
+        previewMeta.body.version === challenge.body.version &&
+        previewMeta.body.contentSha256 === challenge.body.contentSha256,
+      'El metadato barato de la vista previa coincide con el desafío',
+    );
+
     const signaturePng = await QRCode.toBuffer(`firma-${document.id}`, {
       type: 'png',
       width: 240,
@@ -342,7 +417,7 @@ async function main(): Promise<void> {
       approved: boolean;
       certificate: { serial: string; verificationUrl: string };
     }>(app, `/api/inbox/${message.id}/approve-and-sign`, token, 'POST', {
-      expectedVersion: 1,
+      expectedVersion: challenge.body.version,
       challengeId: challenge.body.challengeId,
       signaturePng: signatureBase64,
       strokes: [],
@@ -398,8 +473,18 @@ async function main(): Promise<void> {
       'La verificación pública no expone la IP del firmante',
     );
 
-    // El hash del contenido coincide con el que se firmó.
-    assert(canonicalContentHash(document) === challenge.body.contentSha256, 'El hash del contenido es estable');
+    // El hash del contenido coincide con el que se firmó (incluida la
+    // corrección del aprobador).
+    const [signedDocument] = await db
+      .select()
+      .from(documents)
+      .where(eq(documents.id, document.id))
+      .limit(1);
+    assert(
+      Boolean(signedDocument) &&
+        canonicalContentHash(signedDocument!) === challenge.body.contentSha256,
+      'El hash del contenido corregido coincide con el firmado',
+    );
 
     // Regresión: una plantilla numerada SIN variable `numero` no debe cambiar
     // el hash al aprobar. Antes, `assignDocumentNumber` escribía data.numero y

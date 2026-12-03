@@ -11,6 +11,7 @@ import {
   documentMessages,
   documentShares,
   documentSignatures,
+  documentVersions,
   documents,
   signatureCertificates,
   templates,
@@ -498,6 +499,20 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
               : null,
         });
 
+    // Autor del último snapshot: la bandeja lo usa para distinguir «corregido
+    // por ti» de «cambios de otra persona».
+    const [lastVersion] = await db
+      .select({
+        createdBy: documentVersions.createdBy,
+        createdAt: documentVersions.createdAt,
+        createdByName: users.name,
+      })
+      .from(documentVersions)
+      .leftJoin(users, eq(users.id, documentVersions.createdBy))
+      .where(eq(documentVersions.documentId, message.documentId))
+      .orderBy(desc(documentVersions.version))
+      .limit(1);
+
     const [signatureRow] = await db
       .select({
         signedAt: documentSignatures.signedAt,
@@ -601,6 +616,9 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
         numberingPreview,
       ),
       pendingMessage: pending ?? null,
+      lastEditedById: lastVersion?.createdBy ?? null,
+      lastEditedByName: lastVersion?.createdByName ?? null,
+      lastEditedAt: lastVersion?.createdAt.toISOString() ?? null,
     };
   });
 

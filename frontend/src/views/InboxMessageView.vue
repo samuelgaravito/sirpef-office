@@ -9,9 +9,12 @@ import {
   Download,
   FileCode2,
   FileText,
+  History,
+  Info,
   Loader2,
   Lock,
   Pencil,
+  RotateCcw,
   Send,
   ShieldCheck,
   TriangleAlert,
@@ -27,6 +30,7 @@ import ExportAccessPanel from '@/components/documents/ExportAccessPanel.vue';
 import InboxStatusChip from '@/components/inbox/InboxStatusChip.vue';
 import AppShell from '@/components/layout/AppShell.vue';
 import BaseDropdown from '@/components/ui/BaseDropdown.vue';
+import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseSpinner from '@/components/ui/BaseSpinner.vue';
 import UserAvatar from '@/components/ui/UserAvatar.vue';
 import { useInboxBadge } from '@/composables/useInboxBadge';
@@ -131,9 +135,30 @@ const queueLabel = computed(() => {
   return `${pendingPosition.value + 1} de ${total}`;
 });
 const showQueue = computed(() => canApprove.value && pendingQueue.value.length > 1);
-const versionChanged = computed(
-  () => Boolean(message.value && message.value.documentVersion !== message.value.document.version),
+/** Versión en la que quedó el documento al restaurar el contenido enviado. */
+const restoredSentVersion = ref<number | null>(null);
+const restoringVersion = ref(false);
+/** Confirmación antes de descartar correcciones y volver a lo enviado. */
+const restoreConfirmOpen = ref(false);
+const editedByMe = computed(
+  () =>
+    Boolean(
+      message.value?.lastEditedById &&
+        auth.user?.id === message.value.lastEditedById,
+    ),
 );
+const versionChanged = computed(() => {
+  if (!message.value) return false;
+  // Restaurar crea una versión nueva con el contenido enviado: mientras nadie
+  // vuelva a editarlo, no hay nada distinto que revisar.
+  if (
+    restoredSentVersion.value !== null &&
+    message.value.document.version === restoredSentVersion.value
+  ) {
+    return false;
+  }
+  return message.value.documentVersion !== message.value.document.version;
+});
 const showDecisionBlock = computed(() => {
   if (!message.value) return false;
   if (canApprove.value) return true;
@@ -348,6 +373,41 @@ async function exportDocument(format: 'pdf' | 'docx' | 'html'): Promise<void> {
   }
 }
 
+/** Abre el historial del documento; si se indica versión, la muestra. */
+function openHistory(version: number | null = null): void {
+  if (!message.value) return;
+  viewerExpanded.value = false;
+  void router.push({
+    name: 'document',
+    params: { id: message.value.document.id },
+    query: {
+      from: 'inbox',
+      message: message.value.id,
+      history: version ? String(version) : '1',
+    },
+  });
+}
+
+/** Devuelve el documento pendiente al contenido que se envió a aprobación. */
+async function restoreSentVersion(): Promise<void> {
+  const current = message.value;
+  if (!current || restoringVersion.value) return;
+  restoreConfirmOpen.value = false;
+  restoringVersion.value = true;
+  try {
+    const result = await api.post<{ version: number }>(
+      `/documents/${current.document.id}/restore/${current.documentVersion}`,
+    );
+    restoredSentVersion.value = result?.version ?? null;
+    await load();
+    toast.success('Se recuperó la versión que se envió. El documento vuelve a coincidir con el envío.');
+  } catch (error) {
+    toast.failure(error, 'No se pudo recuperar la versión enviada');
+  } finally {
+    restoringVersion.value = false;
+  }
+}
+
 async function cancelSend(): Promise<void> {
   if (!message.value || cancelling.value) return;
   cancelling.value = true;
@@ -394,6 +454,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 watch(messageId, () => {
   viewerExpanded.value = false;
+  restoredSentVersion.value = null;
   void load();
 });
 function handleRealtime(event: import('@sirpefoffice/shared').RealtimeMessage): void {
@@ -498,8 +559,6 @@ onBeforeUnmount(() => {
             <span aria-hidden="true">·</span>
             <span>{{ formatDateTime(message.sentAt ?? message.createdAt) }}</span>
             <span aria-hidden="true">·</span>
-            <span>v{{ message.documentVersion }}</span>
-            <span aria-hidden="true">·</span>
             <span :title="recipientNames">{{ recipientCount }} destinatario{{ recipientCount === 1 ? '' : 's' }}</span>
           </div>
 
@@ -596,31 +655,34 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
 
-                <div
+                <p
                   v-if="versionChanged"
-                  class="mt-2 rounded-lg border border-danger/20 bg-danger-soft/50 px-2.5 py-1.5 text-[13px] text-danger"
+                  class="mt-1.5 flex items-center gap-1.5 text-[12.5px] text-ink-muted"
                 >
-                  <p class="flex items-start gap-1.5">
-                    <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
-                    <span>
-                      Cambió desde el envío (v{{ message.documentVersion }} → v{{ message.document.version }}).
-                    </span>
-                  </p>
-                </div>
+                  <CheckCircle2 v-if="editedByMe" class="size-3.5 shrink-0 text-success" />
+                  <Info v-else class="size-3.5 shrink-0 text-warning" />
+                  <span class="min-w-0 truncate">
+                    <strong class="font-medium text-ink">
+                      {{ editedByMe ? 'Corregido por ti' : 'Cambios de otra persona' }}
+                    </strong>
+                    <template v-if="message.lastEditedAt">
+                      · {{ formatDateTime(message.lastEditedAt) }}
+                    </template>
+                  </span>
+                </p>
 
-                <div class="mt-3 rounded-lg border border-warning/20 bg-warning-soft/50 px-2.5 py-2 text-[12.5px] leading-snug text-ink-muted">
-                  <p class="flex items-start gap-1.5">
-                    <ShieldCheck class="mt-0.5 size-3.5 shrink-0 text-warning" />
-                    <span>
-                      La aprobación o el rechazo se realizan desde la
-                      <strong class="font-medium text-ink">aplicación móvil de firma</strong>.
-                    </span>
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  class="btn btn-outline mt-2 w-full justify-start"
+                  @click="openDocument"
+                >
+                  <Pencil class="size-4" />
+                  Corregir antes de firmar
+                </button>
 
                 <div
                   v-if="showQueue"
-                  class="mt-3 flex items-center justify-between gap-2 rounded-lg border border-hairline px-2 py-1 text-[12.5px] text-ink-muted"
+                  class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-hairline px-2 py-1 text-[12.5px] text-ink-muted"
                 >
                   <button
                     type="button"
@@ -641,17 +703,47 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
 
-                <div class="mt-3 flex items-center justify-between gap-2 text-[12.5px]">
-                  <button
-                    type="button"
-                    class="font-medium text-accent hover:underline"
-                    @click="openDocument"
-                  >
-                    Prefiero corregirlo yo →
-                  </button>
+                <div class="mt-2 flex items-center justify-between gap-2">
+                  <BaseDropdown align="left" width="w-64">
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 text-[12.5px] font-medium text-ink-muted hover:text-ink"
+                      >
+                        Más opciones
+                        <ChevronDown class="size-3.5" />
+                      </button>
+                    </template>
+                    <template #content>
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="openHistory(message.documentVersion)"
+                      >
+                        <History class="size-4" />
+                        Ver la versión que se envió
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="openHistory()"
+                      >
+                        <FileText class="size-4" />
+                        Ver historial
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="restoreConfirmOpen = true"
+                      >
+                        <RotateCcw class="size-4" />
+                        Volver a la versión que se envió
+                      </button>
+                    </template>
+                  </BaseDropdown>
                   <span
                     class="grid size-5 cursor-help place-items-center rounded-full border border-hairline text-[11.5px] font-semibold text-ink-subtle"
-                    title="Atajos: E editar · N siguiente. La decisión se toma en la app móvil."
+                    title="Atajos: E editar · N siguiente. La firma se realiza en la app."
                   >?</span>
                 </div>
               </template>
@@ -982,7 +1074,7 @@ onBeforeUnmount(() => {
             <div class="min-w-0">
               <p class="truncate text-[13px] font-semibold text-ink">{{ message.document.title }}</p>
               <p class="text-meta truncate">
-                {{ message.subject }} · v{{ message.documentVersion }}
+                {{ message.subject }}
               </p>
             </div>
             <button
@@ -1013,17 +1105,36 @@ onBeforeUnmount(() => {
             <span
               :class="[
                 'mr-auto flex items-center gap-1.5 text-[13px]',
-                versionChanged ? 'font-medium text-danger' : 'text-ink-subtle',
+                versionChanged
+                  ? editedByMe
+                    ? 'font-medium text-success'
+                    : 'font-medium text-warning'
+                  : 'text-ink-subtle',
               ]"
             >
-              <TriangleAlert v-if="versionChanged" class="size-3.5 shrink-0" />
+              <CheckCircle2 v-if="versionChanged && editedByMe" class="size-3.5 shrink-0" />
+              <TriangleAlert v-else-if="versionChanged" class="size-3.5 shrink-0" />
               <template v-if="versionChanged">
-                El documento cambió desde el envío (v{{ message.documentVersion }} → v{{ message.document.version }}). Revísalo antes de aprobar.
+                {{
+                  editedByMe
+                    ? 'Corrección guardada por ti. Revisa esta versión.'
+                    : 'Cambios de otra persona. Revisa esta versión.'
+                }}
               </template>
               <template v-else>
-                {{ canApprove ? 'La aprobación o el rechazo se realizan desde la app móvil.' : 'Vista final del documento.' }}
+                {{ canApprove ? 'Documento pendiente de aprobación.' : 'Vista final del documento.' }}
               </template>
             </span>
+            <button
+              v-if="versionChanged && canApprove"
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="restoringVersion"
+              @click="restoreConfirmOpen = true"
+            >
+              <RotateCcw class="size-3.5" />
+              Volver a la versión que se envió
+            </button>
             <button
               v-if="emergencyEdit && !emergencyExpired"
               type="button"
@@ -1041,5 +1152,31 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
+    <BaseModal
+      :open="restoreConfirmOpen"
+      title="Volver a la versión que se envió"
+      description="Se descartarán las correcciones y volverá el contenido del envío original."
+      size="sm"
+      @close="restoreConfirmOpen = false"
+    >
+      <p class="text-[13px] leading-relaxed text-ink-muted">
+        El documento volverá a ser el que envió
+        <strong class="font-medium text-ink">{{ message?.senderName ?? 'el remitente' }}</strong>.
+        Tendrás que revisarlo y firmarlo de nuevo.
+      </p>
+      <template #footer>
+        <button type="button" class="btn btn-outline" @click="restoreConfirmOpen = false">
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="restoringVersion"
+          @click="restoreSentVersion"
+        >
+          {{ restoringVersion ? 'Restaurando…' : 'Volver a la versión enviada' }}
+        </button>
+      </template>
+    </BaseModal>
   </AppShell>
 </template>
