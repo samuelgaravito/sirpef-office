@@ -50,6 +50,7 @@
     "demo:inbox": "tsx scripts/inbox-demo.ts",
     "demo:inbox:notify": "tsx scripts/inbox-demo.ts --notify",
     "demo:review": "tsx scripts/review-demo.ts",
+    "demo:app": "tsx scripts/seed-app-test-documents.ts",
     "smoke:pdf-bands": "tsx scripts/pdf-band-image-smoke.ts",
     "smoke:draft": "tsx scripts/draft-local-smoke.ts",
     "setup": "npm run db:up && npm run db:migrate && npm run db:seed",
