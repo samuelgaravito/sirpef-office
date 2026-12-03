@@ -713,6 +713,20 @@ motivo. Al primer cambio:
 - se crea una revisión pendiente;
 - el aprobador debe volver a aprobar y firmar.
 
+### Corrección del aprobador
+
+El aprobador puede corregir un documento pendiente antes de firmarlo. La app
+firma **la versión actual del documento**, que valida el desafío de firma; no
+la versión que tuviera la lista. La versión enviada del mensaje queda
+**inmutable** para que la bandeja pueda ofrecer **Restaurar versión enviada** y
+para que el aviso de cambios siga siendo honesto. Nunca se firma a ciegas una
+versión anterior.
+Para recuperar el contenido bueno de una solicitud ya desincronizada en
+producción:
+`npm run fix:pending-version -- --document <uuid> [--restore <versión>] [--apply]`
+(simula por defecto; no cambia la versión enviada ni la versión del documento a
+mano).
+
 La web detecta la autorización automáticamente: en la bandeja aparece el aviso
 y el botón **«Editar de emergencia»**, y el editor se abre desbloqueado. Si la
 ventana de 30 minutos caduca, el botón desaparece y el editor vuelve a
