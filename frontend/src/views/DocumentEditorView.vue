@@ -3001,104 +3001,37 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Panel de revisión del envío pendiente -->
-    <div v-if="pendingMessage && !locked" class="border-b border-warning/20 bg-warning-soft/50">
+    <div v-if="pendingMessage && !locked" class="border-b border-hairline bg-surface">
       <!-- Jefe / aprobador -->
-      <div v-if="auth.isAdmin" class="flex flex-wrap items-start gap-3 px-4 py-3 text-[13.5px]">
-        <ShieldCheck class="mt-0.5 size-5 shrink-0 text-warning" />
+      <div v-if="auth.isAdmin" class="flex flex-wrap items-center gap-2 px-4 py-2 text-[12.5px]">
+        <CheckCircle2
+          v-if="reviewVersionChanged && reviewEditedByMe"
+          class="size-4 shrink-0 text-success"
+        />
+        <Info
+          v-else-if="reviewVersionChanged"
+          class="size-4 shrink-0 text-warning"
+        />
+        <ShieldCheck v-else class="size-4 shrink-0 text-ink-subtle" />
+
         <div class="min-w-0 flex-1">
-          <p class="font-semibold text-ink">Revisión de envío</p>
-
-          <p v-if="reviewLoading" class="mt-0.5 flex items-center gap-1.5 text-ink-muted">
+          <p v-if="reviewLoading" class="flex items-center gap-1.5 text-ink-muted">
             <Loader2 class="size-3.5 animate-spin" />
-            Cargando detalles de la solicitud…
+            Revisión de envío · cargando…
           </p>
-
-          <template v-else-if="reviewMessage">
-            <p class="mt-0.5 text-ink-muted">
-              Enviado por
-              <strong class="font-medium text-ink">{{ reviewMessage.senderName }}</strong>
-              · {{ formatDateTime(reviewMessage.createdAt) }}
-            </p>
-            <p class="mt-1 font-medium text-ink">{{ reviewMessage.subject }}</p>
-
-            <p v-if="reviewVersionChanged" :class="['mt-1 flex items-start gap-1 font-medium', reviewEditedByMe ? 'text-success' : 'text-warning']">
-              <CheckCircle2 v-if="reviewEditedByMe" class="mt-0.5 size-3.5 shrink-0" />
-              <Info v-else class="mt-0.5 size-3.5 shrink-0" />
-              <span>
-                {{
-                  reviewEditedByMe
-                    ? 'Corrección guardada por ti. Firma esta versión desde la app.'
-                    : 'La solicitud cambió después del envío. Revisa esta versión antes de firmar.'
-                }}
+          <p v-else-if="reviewMessage" class="truncate text-ink-muted">
+            <span class="font-semibold text-ink">Revisión de envío</span>
+            <template v-if="reviewVersionChanged">
+              ·
+              <span :class="reviewEditedByMe ? 'font-medium text-success' : 'font-medium text-warning'">
+                {{ reviewEditedByMe ? 'Corregido por ti' : 'Cambios de otra persona' }}
               </span>
-            </p>
-            <p
-              v-if="reviewVersionChanged && reviewMessage.lastEditedByName"
-              class="mt-0.5 text-[11.5px] text-ink-subtle"
-            >
-              <template v-if="reviewEditedByMe">Corrección tuya</template>
-              <template v-else>Corregido por {{ reviewMessage.lastEditedByName }}</template>
               <template v-if="reviewMessage.lastEditedAt">
                 · {{ formatDateTime(reviewMessage.lastEditedAt) }}
               </template>
-            </p>
-
-            <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <button
-                type="button"
-                class="text-[12.5px] font-medium text-accent hover:underline"
-                @click="reviewExpanded = !reviewExpanded"
-              >
-                {{ reviewExpanded ? 'Ocultar detalles' : 'Ver detalles del mensaje' }}
-              </button>
-              <RouterLink
-                :to="{ name: 'inbox-message', params: { id: reviewMessage.id } }"
-                class="text-[12.5px] font-medium text-ink-muted hover:text-ink"
-              >
-                Ver mensaje completo
-              </RouterLink>
-              <button
-                v-if="reviewVersionChanged"
-                type="button"
-                class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline"
-                @click="openHistory(reviewMessage.documentVersion)"
-              >
-                <GitCompareArrows class="size-3.5" />
-                Ver qué cambió
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline"
-                @click="togglePreview()"
-              >
-                <Eye class="size-3.5" />
-                {{ previewMode ? 'Volver a editar' : 'Ver resultado final' }}
-              </button>
-            </div>
-
-            <div v-if="reviewExpanded" class="mt-2 rounded-lg border border-warning/20 bg-surface/80 px-3 py-2 text-[12px]">
-              <p v-if="reviewMessage.body" class="whitespace-pre-wrap text-ink-muted">
-                {{ reviewMessage.body }}
-              </p>
-              <p :class="['mt-1 text-ink-subtle', reviewMessage.body ? '' : 'mt-0']">
-                <span class="font-medium text-ink-muted">Para:</span>
-                {{ reviewRecipientNames || 'Sin destinatarios' }}
-              </p>
-            </div>
-
-            <div v-if="reviewVersionChanged" class="mt-1.5">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-muted hover:text-ink"
-                @click="restoreReviewConfirmOpen = true"
-              >
-                <RotateCcw class="size-3.5" />
-                Volver a la versión que se envió
-              </button>
-            </div>
-          </template>
-
-          <p v-else class="mt-0.5 text-ink-muted">
+            </template>
+          </p>
+          <p v-else class="text-ink-muted">
             No se pudieron cargar los detalles.
             <RouterLink
               :to="{ name: 'inbox-message', params: { id: pendingMessage.id } }"
@@ -3109,14 +3042,84 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <p class="max-w-[260px] rounded-lg border border-warning/20 bg-surface/80 px-3 py-2 text-[12.5px] leading-snug text-ink-muted">
-          La aprobación o el rechazo se realizan desde la
-          <strong class="font-medium text-ink">aplicación móvil de firma</strong>.
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline"
+          @click="togglePreview()"
+        >
+          <Eye class="size-3.5" />
+          {{ previewMode ? 'Volver a editar' : 'Ver resultado final' }}
+        </button>
+
+        <BaseDropdown v-if="reviewMessage" align="right" width="w-56">
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-[12.5px] font-medium text-ink-muted hover:text-ink"
+            >
+              Más
+              <ChevronDown class="size-3.5" />
+            </button>
+          </template>
+          <template #content>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="reviewExpanded = !reviewExpanded"
+            >
+              <FileText class="size-4" />
+              {{ reviewExpanded ? 'Ocultar detalles' : 'Ver detalles del mensaje' }}
+            </button>
+            <RouterLink
+              :to="{ name: 'inbox-message', params: { id: reviewMessage.id } }"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+            >
+              <Send class="size-4" />
+              Ver mensaje completo
+            </RouterLink>
+            <button
+              v-if="reviewVersionChanged"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="openHistory(reviewMessage.documentVersion)"
+            >
+              <GitCompareArrows class="size-4" />
+              Ver qué cambió
+            </button>
+            <button
+              v-if="reviewVersionChanged"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+              @click="restoreReviewConfirmOpen = true"
+            >
+              <RotateCcw class="size-4" />
+              Volver a la versión que se envió
+            </button>
+          </template>
+        </BaseDropdown>
+      </div>
+
+      <div
+        v-if="auth.isAdmin && reviewExpanded && reviewMessage"
+        class="border-t border-hairline px-4 py-2 text-[12px] text-ink-muted"
+      >
+        <p>
+          Enviado por
+          <strong class="font-medium text-ink">{{ reviewMessage.senderName }}</strong>
+          · {{ formatDateTime(reviewMessage.createdAt) }}
+        </p>
+        <p class="mt-0.5 font-medium text-ink">{{ reviewMessage.subject }}</p>
+        <p v-if="reviewMessage.body" class="mt-1 whitespace-pre-wrap">
+          {{ reviewMessage.body }}
+        </p>
+        <p class="mt-1 text-ink-subtle">
+          <span class="font-medium text-ink-muted">Para:</span>
+          {{ reviewRecipientNames || 'Sin destinatarios' }}
         </p>
       </div>
 
       <!-- Remitente / otros usuarios -->
-      <div v-else class="flex flex-wrap items-center gap-2 px-4 py-2 text-[13.5px] text-ink-muted">
+      <div v-if="!auth.isAdmin" class="flex flex-wrap items-center gap-2 px-4 py-2 text-[13.5px] text-ink-muted">
         <Send class="size-4 shrink-0 text-warning" />
         <span class="flex-1">
           Este documento tiene un envío pendiente de aprobación.

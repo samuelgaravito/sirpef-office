@@ -726,8 +726,10 @@ firma **la versión actual del documento**, que valida el desafío de firma; no
 la versión que tuviera la lista. La versión enviada del mensaje queda
 **inmutable** para que la bandeja pueda ofrecer **Ver la versión que se envió**
 y **Volver a la versión que se envió** (en Más opciones, con confirmación), y
-para que el aviso de cambios siga siendo honesto. La acción principal de la
-bandeja es **Abrir en la app Firma**; la web no aprueba ni firma.
+para que el aviso de cambios siga siendo honesto. La web no aprueba ni firma:
+la app es la única que firma. La bandeja deja **Corregir antes de firmar** como
+acción visible y el resto (versión enviada, historial, volver a lo enviado) en
+**Más opciones**.
 Para recuperar el contenido bueno de una solicitud ya desincronizada en
 producción:
 `npm run fix:pending-version -- --document <uuid> [--restore <versión>] [--apply]`

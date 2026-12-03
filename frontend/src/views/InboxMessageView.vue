@@ -17,7 +17,6 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
-  Smartphone,
   TriangleAlert,
   X,
   XCircle,
@@ -139,8 +138,6 @@ const showQueue = computed(() => canApprove.value && pendingQueue.value.length >
 /** Versión en la que quedó el documento al restaurar el contenido enviado. */
 const restoredSentVersion = ref<number | null>(null);
 const restoringVersion = ref(false);
-/** Diálogo con los pasos para firmar desde la app. */
-const appHelpOpen = ref(false);
 /** Confirmación antes de descartar correcciones y volver a lo enviado. */
 const restoreConfirmOpen = ref(false);
 const editedByMe = computed(
@@ -658,44 +655,21 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
 
-                <div
+                <p
                   v-if="versionChanged"
-                  :class="[
-                    'mt-2 rounded-lg border px-2.5 py-2 text-[12.5px] leading-snug',
-                    editedByMe
-                      ? 'border-success/20 bg-success-soft/40 text-ink-muted'
-                      : 'border-warning/25 bg-warning-soft/40 text-ink-muted',
-                  ]"
+                  class="mt-1.5 flex items-center gap-1.5 text-[12.5px] text-ink-muted"
                 >
-                  <p v-if="editedByMe" class="flex items-start gap-1.5">
-                    <CheckCircle2 class="mt-0.5 size-3.5 shrink-0 text-success" />
-                    <span>
-                      <strong class="font-medium text-ink">Corregido por ti.</strong>
-                      La firma se hará sobre esta versión.
-                    </span>
-                  </p>
-                  <p v-else class="flex items-start gap-1.5">
-                    <Info class="mt-0.5 size-3.5 shrink-0 text-warning" />
-                    <span>
-                      <strong class="font-medium text-ink">El documento tiene cambios desde el envío.</strong>
-                      Revisa esta versión antes de firmar.
-                    </span>
-                  </p>
-                </div>
-
-                <div class="mt-3 rounded-lg border border-accent/20 bg-accent-soft/40 px-3 py-3">
-                  <p class="text-[12.5px] leading-snug text-ink-muted">
-                    La firma se realiza en la app Firma. Aquí solo revisas y corriges.
-                  </p>
-                  <button
-                    type="button"
-                    class="btn btn-primary mt-2 w-full"
-                    @click="appHelpOpen = true"
-                  >
-                    <Smartphone class="size-4" />
-                    Abrir en la app Firma
-                  </button>
-                </div>
+                  <CheckCircle2 v-if="editedByMe" class="size-3.5 shrink-0 text-success" />
+                  <Info v-else class="size-3.5 shrink-0 text-warning" />
+                  <span class="min-w-0 truncate">
+                    <strong class="font-medium text-ink">
+                      {{ editedByMe ? 'Corregido por ti' : 'Cambios de otra persona' }}
+                    </strong>
+                    <template v-if="message.lastEditedAt">
+                      · {{ formatDateTime(message.lastEditedAt) }}
+                    </template>
+                  </span>
+                </p>
 
                 <button
                   type="button"
@@ -705,13 +679,10 @@ onBeforeUnmount(() => {
                   <Pencil class="size-4" />
                   Corregir antes de firmar
                 </button>
-                <p class="mt-1 text-[12px] leading-snug text-ink-subtle">
-                  Puedes ajustar el documento y luego firmarlo desde la app.
-                </p>
 
                 <div
                   v-if="showQueue"
-                  class="mt-3 flex items-center justify-between gap-2 rounded-lg border border-hairline px-2 py-1 text-[12.5px] text-ink-muted"
+                  class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-hairline px-2 py-1 text-[12.5px] text-ink-muted"
                 >
                   <button
                     type="button"
@@ -1146,12 +1117,12 @@ onBeforeUnmount(() => {
               <template v-if="versionChanged">
                 {{
                   editedByMe
-                    ? 'Corrección guardada por ti. La firma se hará sobre esta versión.'
-                    : 'El documento tiene cambios desde el envío. Revísalo antes de firmar desde la app.'
+                    ? 'Corrección guardada por ti. Revisa esta versión.'
+                    : 'Cambios de otra persona. Revisa esta versión.'
                 }}
               </template>
               <template v-else>
-                {{ canApprove ? 'La firma se realiza en la app Firma.' : 'Vista final del documento.' }}
+                {{ canApprove ? 'Documento pendiente de aprobación.' : 'Vista final del documento.' }}
               </template>
             </span>
             <button
@@ -1182,38 +1153,6 @@ onBeforeUnmount(() => {
     </Teleport>
 
     <BaseModal
-      :open="appHelpOpen"
-      title="Firmar en la app"
-      description="La firma solo se realiza en SirpefOffice Firma."
-      size="sm"
-      @close="appHelpOpen = false"
-    >
-      <ol class="space-y-2 text-[13px] leading-relaxed text-ink-muted">
-        <li>
-          <strong class="font-medium text-ink">1.</strong>
-          Abre <strong class="font-medium text-ink">SirpefOffice Firma</strong> en tu teléfono.
-        </li>
-        <li>
-          <strong class="font-medium text-ink">2.</strong>
-          Entra en <strong class="font-medium text-ink">Por aprobar</strong>.
-        </li>
-        <li>
-          <strong class="font-medium text-ink">3.</strong>
-          Abre este documento y pulsa <strong class="font-medium text-ink">Aprobar y firmar</strong>.
-        </li>
-      </ol>
-      <p class="mt-3 rounded-lg border border-hairline bg-surface-hover px-3 py-2 text-[12px] leading-snug text-ink-muted">
-        La web no aprueba ni firma: solo revisa y corrige. Si haces cambios aquí, la app te pedirá
-        revisar la versión actual antes de firmar.
-      </p>
-      <template #footer>
-        <button type="button" class="btn btn-primary" @click="appHelpOpen = false">
-          Entendido
-        </button>
-      </template>
-    </BaseModal>
-
-    <BaseModal
       :open="restoreConfirmOpen"
       title="Volver a la versión que se envió"
       description="Se descartarán las correcciones y volverá el contenido del envío original."
@@ -1223,7 +1162,7 @@ onBeforeUnmount(() => {
       <p class="text-[13px] leading-relaxed text-ink-muted">
         El documento volverá a ser el que envió
         <strong class="font-medium text-ink">{{ message?.senderName ?? 'el remitente' }}</strong>.
-        Tendrás que revisarlo y firmarlo de nuevo desde la app.
+        Tendrás que revisarlo y firmarlo de nuevo.
       </p>
       <template #footer>
         <button type="button" class="btn btn-outline" @click="restoreConfirmOpen = false">
