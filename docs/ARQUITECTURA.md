@@ -579,6 +579,14 @@ cabecera y sin cortar dentro de un `rowspan`; el editor sigue mostrando la tabla
 completa (con aviso), pero la vista previa, el HTML, el PDF y el DOCX reciben los
 trozos ya paginados. Los párrafos y las imágenes siguen siendo indivisibles.
 
+**El editor consume ese mismo layout.** `POST /api/documents/:id/layout` recibe el
+contenido actual (aún sin guardar), los datos, el título y las bandas resueltas, y
+devuelve el `DocumentPageLayout` medido en Chrome: alturas, tops y `pageBlocks`. El
+editor aplica esos saltos mediante decoraciones y usa el motor local solo como
+respaldo si el endpoint no responde o si una tabla se partió (`supported:false`). La
+capacidad del editor se mide de la fila `.doc-page-body` con la hoja fijada al alto
+físico, igual que el servidor; así la hoja del editor corta donde corta el PDF.
+
 ### 6.3 PDF
 
 `backend/src/export/pdf.ts`:

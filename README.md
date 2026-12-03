@@ -747,6 +747,8 @@ cd backend
 | `npm run smoke:token` | TOTP y autorización de firma contra PostgreSQL: vectores RFC 6238, vinculación, recuperación, replay y reset. |
 | `npm run smoke:emergency-edit` | Edición de emergencia: solo el aprobador, TOTP obligatorio, la bandeja muestra la autorización, certificado anterior supersedido y revisión pendiente. |
 | `npm run smoke:pending-version` | La app recibe la versión actual del documento cuando el aprobador corrige un pendiente; la versión enviada del mensaje queda inmutable; sin Chrome. |
+| `npm run smoke:layout` | `POST /api/documents/:id/layout` devuelve el layout de Chrome que consume el editor (páginas, `pageBlocks`, `supported`), con soporte para tablas partidas; necesita Chrome. |
+| `npm run smoke:editor-layout` | Paridad real editor/vista previa con un pie de 52 mm: el editor aplica el layout del servidor y empieza cada hoja con el mismo bloque; necesita la web de desarrollo, la API y Chrome. |
 | `npm run fix:pending-version -- --document <uuid> [--restore <versión>] [--apply]` | Recupera el contenido bueno de una solicitud pendiente (simulación por defecto). No cambia la versión enviada ni la versión del documento a mano. |
 | `npm run smoke:duplicate` | Duplicación de documentos: copia como borrador propio, sin número/firmas/mensajes/comparticiones, conserva la plantilla si es usable y la descarta con aviso si no, también desde un enviado, y 404 sin acceso. |
 | `npm run smoke:errors:db` | Comprueba los fallos que solo existen con PostgreSQL real: correo duplicado, clave foránea rota, uuid inválido y error inesperado (que no debe filtrar detalles internos). |

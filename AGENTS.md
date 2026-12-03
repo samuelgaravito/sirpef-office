@@ -132,6 +132,13 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
   si el aprobador corrige un pendiente, la app recibe la versión **actual** del
   documento (`documents.version`), la versión enviada del mensaje queda inmutable y
   el remitente sigue bloqueado. **No necesita Chrome.**
+- `npm run smoke:layout` prueba `POST /api/documents/:id/layout`: el editor recibe el
+  `DocumentPageLayout` medido en Chrome, con `pageBlocks` y `supported:false` cuando
+  una tabla larga se parte. **Necesita PostgreSQL y Chrome**, no la API levantada.
+- `npm run smoke:editor-layout` comprueba en un navegador real que el editor aplica
+  ese layout con un pie de 52 mm: mismas hojas, mismos top/altos y mismo primer bloque
+  por hoja que la vista previa. Necesita la web de desarrollo, la API, PostgreSQL y
+  Chrome.
 - `npm run fix:pending-version -- --document <uuid> [--restore <versión>] [--apply]`
   recupera el contenido bueno de una solicitud pendiente (simulación por defecto).
   No toca `document_messages.document_version` ni `documents.version` a mano: la app
