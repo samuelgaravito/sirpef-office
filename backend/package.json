@@ -74,6 +74,8 @@
     "smoke:emergency-edit": "tsx scripts/emergency-edit-smoke.ts",
     "smoke:pending-version": "tsx scripts/pending-version-smoke.ts",
     "smoke:duplicate": "tsx scripts/duplicate-smoke.ts",
+    "smoke:layout": "tsx scripts/layout-smoke.ts",
+    "smoke:editor-layout": "node scripts/editor-layout-parity-smoke.mjs",
     "fix:pending-version": "tsx scripts/fix-pending-version.ts"
   },
   "dependencies": {
