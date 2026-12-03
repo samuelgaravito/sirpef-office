@@ -70,6 +70,7 @@ import {
 import { takeAiPrompt } from '@/lib/ai-prompt';
 import { errorMessage as explainError } from '@/lib/error-message';
 import { PaginationExtension } from '@/lib/pagination/extension';
+import type { ServerLayoutState } from '@/lib/pagination/layout';
 import {
   buildAutoDescription,
   clampChromeWidth,
@@ -80,7 +81,7 @@ import {
   emptyChrome,
   NUMBERING_MESSAGES,
   resolveBodyVariable,
-  variableValueText,
+  formatVariableValue,
 } from '@sirpefoffice/shared';
 import type {
   AiDraftMessage,
@@ -740,7 +741,9 @@ function resolveEditorVariable(variableKey: string): { text: string; title?: str
   }
 
   const value = valueAtPath(data.value, variableKey);
-  const text = variableValueText(value);
+  // El servidor interpola con `formatVariableValue` (importes, fechas…): la
+  // decoración debe medir exactamente el mismo texto que el PDF.
+  const text = formatVariableValue(value);
   // Una variable sin valor debe seguir viéndose como {{CLAVE}} para que el
   // usuario sepa qué falta; ocultarla produce huecos invisibles en el texto.
   return text.trim() ? { text } : null;
@@ -846,6 +849,90 @@ function refreshSheetPagination(): void {
     documentSheet.value?.refreshPagination();
   });
 }
+
+/* ─────────── Layout de paginación medido por el servidor ─────────── */
+
+const LAYOUT_DEBOUNCE_MS = 400;
+const serverLayout = ref<ServerLayoutState | null>(null);
+let layoutTimer: number | undefined;
+let layoutGeneration = 0;
+
+function cancelScheduledLayout(): void {
+  if (layoutTimer !== undefined) {
+    window.clearTimeout(layoutTimer);
+    layoutTimer = undefined;
+  }
+}
+
+/**
+ * Programa la petición del layout real (Chrome). Cada programación invalida
+ * la anterior: una respuesta de un contenido o documento viejo no puede pisar
+ * el layout actual del editor.
+ */
+function scheduleServerLayout(delay = LAYOUT_DEBOUNCE_MS): void {
+  cancelScheduledLayout();
+  layoutGeneration += 1;
+  const generation = layoutGeneration;
+
+  // Sin fila en la base de datos no hay endpoint al que pedir el layout; el
+  // documento nuevo sigue usando el motor local.
+  if (isNew.value || !documentId.value) {
+    serverLayout.value = null;
+    return;
+  }
+
+  layoutTimer = window.setTimeout(() => {
+    layoutTimer = undefined;
+    void requestServerLayout(generation);
+  }, delay);
+}
+
+async function requestServerLayout(generation: number): Promise<void> {
+  const id = documentId.value;
+  const instance = editor.value;
+  if (!id || !instance || instance.isDestroyed || generation !== layoutGeneration) return;
+
+  try {
+    const response = await api.post<ServerLayoutState>(`/documents/${id}/layout`, {
+      content: readEditorContent(instance),
+      // `chromeValues` incluye `numero_documento`: el servidor debe paginar
+      // con el mismo texto que muestra el editor (el número real o el previsto).
+      data: chromeValues.value,
+      title: title.value.trim() || 'Sin título',
+      chrome: {
+        header: headerConfig.value,
+        footer: footerConfig.value,
+        headerSource: headerSource.value,
+        footerSource: footerSource.value,
+      },
+    });
+
+    if (generation !== layoutGeneration) return;
+    serverLayout.value = response;
+  } catch {
+    // Un fallo de layout no se muestra al usuario: el motor local mide el DOM
+    // y sigue paginando mientras el servidor no responda un layout válido.
+    if (generation !== layoutGeneration) return;
+    serverLayout.value = null;
+  }
+}
+
+// Al cambiar de documento se descarta el layout anterior antes de que llegue
+// el del documento nuevo.
+watch(documentId, () => {
+  cancelScheduledLayout();
+  layoutGeneration += 1;
+  serverLayout.value = null;
+});
+
+// Cualquier cambio que altere el reparto de bloques invalida el layout.
+// `docNumber`/`numberingPreview` entran porque `chromeValues` (el texto de
+// `numero_documento`) forma parte del contenido que mide el servidor.
+watch(
+  [currentContent, title, headerConfig, footerConfig, design, docNumber, numberingPreview],
+  () => scheduleServerLayout(),
+);
+watch(data, () => scheduleServerLayout(), { deep: true });
 
 // El diseño, la cabecera y el pie cambian los márgenes útiles de la hoja:
 // hay que recalcular los cortes de página cuando cualquiera de ellos cambia.
@@ -1224,6 +1311,8 @@ async function load(): Promise<void> {
     remoteDeleted.value = false;
     remoteRevoked.value = false;
     void loadReviewMessage();
+    // Con el documento y las bandas ya cargados se pide el layout real.
+    scheduleServerLayout();
     // Si el envío venía pedido desde la vista «nueva», ahora que el documento
     // ya tiene id se abre el diálogo sin que el usuario tenga que repetir el clic.
     consumePendingSend();
@@ -1365,6 +1454,9 @@ async function hydrateNewDocument(): Promise<void> {
     refreshVariableDecorations();
     refreshSheetPagination();
     activeChrome.value = 'body';
+    // Un documento nuevo no tiene endpoint de layout; esto limpia cualquier
+    // layout heredado de la navegación anterior y deja el motor local.
+    scheduleServerLayout();
 
     dirty.value = Boolean(draft);
     lastSavedAt.value = draft ? new Date(draft.savedAt) : null;
@@ -1565,6 +1657,10 @@ async function performSave(checkpoint: boolean, targetId: string): Promise<boole
     conflict.value = false;
     aiApplied.value = false;
     blankSaveWarning.value = false;
+
+    // El servidor acaba de persistir este contenido: su medición es la que
+    // debe mandar en la paginación del editor.
+    scheduleServerLayout();
 
     if (checkpoint) toast.success('Punto de control guardado');
     return true;
@@ -2310,6 +2406,9 @@ function applyDocumentDetail(response: DocumentDetailResponse): void {
   headerEditor.value?.setEditable(canEdit.value && chromeOpen.value, false);
   footerEditor.value?.setEditable(canEdit.value && chromeOpen.value, false);
   activeChrome.value = 'body';
+
+  // El documento cambió (recarga remota): se vuelve a medir en el servidor.
+  scheduleServerLayout();
 
   dirty.value = false;
   conflict.value = false;
@@ -3230,6 +3329,7 @@ onBeforeUnmount(() => {
               :editable="canEdit"
               :watermark="documentWatermark(status)"
               :active-chrome="activeChrome"
+              :server-layout="serverLayout"
               @toggle="toggleChrome"
               @height="setChromeHeight"
               @width="setChromeWidth"

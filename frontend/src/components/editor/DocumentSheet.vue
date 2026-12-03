@@ -8,6 +8,7 @@ import PageChromeBand from '@/components/editor/PageChromeBand.vue';
 import PageChromePreview from '@/components/editor/PageChromePreview.vue';
 import { useDocumentPagination } from '@/composables/useDocumentPagination';
 import { cmToPx } from '@/lib/pagination/geometry';
+import type { ServerLayoutState } from '@/lib/pagination/layout';
 import { DEFAULT_DESIGN_TOKENS, PAGE_SIZES_CM } from '@sirpefoffice/shared';
 import type {
   ChromeConfig,
@@ -35,6 +36,11 @@ const props = defineProps<{
   activeChrome?: 'body' | 'header' | 'footer';
   /** Marca de agua que se repite en cada hoja (memos anulados). */
   watermark?: string | null;
+  /**
+   * Layout medido por el servidor. Si es `supported`, sus cortes mandan; si
+   * falta o el servidor no puede representarlo, se usa el motor local.
+   */
+  serverLayout?: ServerLayoutState | null;
 }>();
 
 const emit = defineEmits<{
@@ -124,12 +130,14 @@ const editorHeightPx = ref(0);
 const editorRef = computed(() => props.editor);
 const enabledRef = computed(() => isPaginated.value);
 const pageHeightRef = computed(() => pageHeightPx.value);
+const serverLayoutRef = computed(() => props.serverLayout ?? null);
 
 const { pages, overflowPages, refresh: refreshLayout } = useDocumentPagination({
   editor: editorRef,
   enabled: enabledRef,
   sheet: firstCardEl,
   pageHeightPx: pageHeightRef,
+  serverLayout: serverLayoutRef,
   gapPx: 24,
 });
 
