@@ -326,3 +326,65 @@ Empezar por la **Fase 1** con:
 
 Dejar para después las estadísticas por oficina, la aprobación por jefe de oficina y la
 compartición con oficinas completas.
+
+## 13. Estado de implementación (rama `feature/oficinas`)
+
+Esta sección actualiza el análisis con las decisiones que se llevaron a código.
+
+### Hecho
+
+- Esquema y migración `0035`:
+  - `offices` (nombre único, activa, `sva_ministerio_id` y `parent_id` reservados);
+  - `office_signers` con historial (`kind='office'|'backup'`, `valid_from/valid_to`);
+  - `users.office_id`;
+  - `document_messages.approver_id`, `sender_office_id`, `sender_office_name`,
+    `assigned_at`, `assignment_source` y campos de cancelación;
+  - `message_approver_events` append-only;
+  - `signature_challenges.approver_id`.
+- Backend:
+  - CRUD de oficinas, miembros, firmantes y respaldos;
+  - `/auth/capabilities`, `/offices/mine`, `/offices/approvers`;
+  - `POST /inbox/preview`, envío con `officeIds`/`approverId`, expansión y deduplicación;
+  - visibilidad de pendientes por aprobador en web, móvil, stats y contadores;
+  - gate `assertPendingApprover` en aprobar, rechazar, desafío y sellado;
+  - acceso dinámico del aprobador, sin shares masivos ni auto-share;
+  - `POST /inbox/:id/cancel` y `POST /inbox/:id/reassign`;
+  - emergencia asignada al admin que la autoriza;
+  - notificaciones por lotes.
+- Pruebas:
+  - `npm run smoke:offices` cubre oficinas, preview, envío, visibilidad, gate,
+    reasignación y cancelación;
+  - `smoke:inbox`, `smoke:annul`, `smoke:realtime`, `smoke:emergency-edit` y
+    `smoke:mobile-sign` adaptados al aprobador.
+
+### Decisiones finales
+
+- Una oficina por persona.
+- Varios firmantes por oficina; el asistente elige uno por documento.
+- Solo admins activos pueden ser firmantes en el MVP.
+- Respaldo = firmantes globales `kind='backup'`, no cualquier admin.
+- Autofirma prohibida.
+- Pendientes legacy sin `approver_id`: visibles a admins para reasignar, **no
+  aprobables** hasta que se les asigne un responsable.
+- Tope configurable `INBOX_MAX_RECIPIENTS=1000`, con lotes de notificación.
+- `PublicUser` no expone firmantes; se usan endpoints dedicados.
+
+### Pendiente
+
+- UI de reasignación de pendientes (el endpoint existe; la bandeja aún no la expone).
+- Actualizar los smokes restantes que crean envíos sin `approverId`
+  (`review-demo`, `inbox-demo`, `mobile-received`) y revisar el smoke de
+  numeración, que ya tenía un fallo ajeno a oficinas.
+- Sustitución del aprobador inactivo en anulación/emergencia con TOTP y motivo.
+- Limpieza auditada de `document_shares` masivos heredados.
+- Segunda release: backfill de pendientes legacy y `CHECK` de aprobador no nulo.
+
+### Verificación realizada
+
+- `backend: npm run typecheck`, `smoke:offices`, `smoke:errors`,
+  `smoke:realtime`, `smoke:emergency-edit`, `smoke:mobile-sign` y
+  `smoke:inbox` (el flujo nuevo pasa; el fallo de exportación es previo).
+- `frontend: npm run typecheck` y `npm run build`.
+- Prueba manual con Chrome: oficina, miembros, selector de responsable,
+  selección de toda la oficina, preview, envío y mensaje pendiente con
+  `approver_id` correcto.

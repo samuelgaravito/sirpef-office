@@ -21,7 +21,7 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { api, downloadFile } from '@/api/client';
+import { ApiError, api, downloadFile } from '@/api/client';
 import DocumentViewer from '@/components/documents/DocumentViewer.vue';
 import ExportAccessPanel from '@/components/documents/ExportAccessPanel.vue';
 import InboxStatusChip from '@/components/inbox/InboxStatusChip.vue';
@@ -53,6 +53,7 @@ const message = ref<InboxMessageDetail | null>(null);
 const exportPanel = ref<InstanceType<typeof ExportAccessPanel> | null>(null);
 const loading = ref(true);
 const errorMessage = ref('');
+const messageUnavailable = ref(false);
 const cancelling = ref(false);
 const viewerExpanded = ref(false);
 const detailsOpen = ref(true);
@@ -164,6 +165,7 @@ async function load(): Promise<void> {
 
   loading.value = true;
   errorMessage.value = '';
+  messageUnavailable.value = false;
   try {
     const data = await api.get<InboxMessageDetail>(`/inbox/${id}`);
     if (!alive) return;
@@ -195,7 +197,12 @@ async function load(): Promise<void> {
 
     if (auth.isAdmin) await loadPendingQueue();
   } catch (error) {
-    errorMessage.value = explainError(error, 'No se pudo cargar el mensaje');
+    if (error instanceof ApiError && error.status === 404) {
+      messageUnavailable.value = true;
+      errorMessage.value = 'Este mensaje ya no está disponible. Puede que se haya cancelado o eliminado.';
+    } else {
+      errorMessage.value = explainError(error, 'No se pudo cargar el mensaje');
+    }
   } finally {
     loading.value = false;
     if (alive) syncEmergencyPolling();
@@ -350,6 +357,13 @@ async function exportDocument(format: 'pdf' | 'docx' | 'html'): Promise<void> {
 
 async function cancelSend(): Promise<void> {
   if (!message.value || cancelling.value) return;
+  if (
+    !window.confirm(
+      '¿Cancelar este envío pendiente? El responsable de firma ya no podrá atenderlo y la solicitud desaparecerá de su bandeja.',
+    )
+  ) {
+    return;
+  }
   cancelling.value = true;
   try {
     await api.post(`/inbox/${message.value.id}/cancel`);
@@ -456,7 +470,13 @@ onBeforeUnmount(() => {
       <div v-else-if="errorMessage" class="card px-6 py-10 text-center">
         <XCircle class="mx-auto size-8 text-danger" />
         <p class="mt-3 text-[14px] font-medium text-ink">{{ errorMessage }}</p>
-        <button type="button" class="btn btn-outline mt-4" @click="load">Reintentar</button>
+        <div v-if="messageUnavailable" class="mt-4">
+          <RouterLink :to="{ name: 'inbox' }" class="btn btn-outline">
+            <ArrowLeft class="size-4" />
+            Volver a la bandeja
+          </RouterLink>
+        </div>
+        <button v-else type="button" class="btn btn-outline mt-4" @click="load">Reintentar</button>
       </div>
 
       <template v-else-if="message">
@@ -464,6 +484,13 @@ onBeforeUnmount(() => {
         <header class="card shrink-0 px-5 py-3.5 sm:px-6">
           <div class="flex flex-wrap items-center gap-2">
             <InboxStatusChip :status="message.status" :context="chipContext" size="md" />
+            <span
+              v-if="message.status === 'pending_approval' && !message.pendingApprover"
+              class="chip !bg-surface-hover !text-ink-subtle"
+              title="Solicitud anterior a la asignación por oficina: cualquier administrador puede reasignarla."
+            >
+              Heredado
+            </span>
             <span
               v-if="emergencyEdit && !emergencyExpired"
               class="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-[12px] font-medium text-warning"
@@ -740,10 +767,18 @@ onBeforeUnmount(() => {
               <!-- Remitente esperando aprobación -->
               <template v-else-if="message.status === 'pending_approval' && message.isSender">
                 <p class="text-[12px] font-semibold uppercase tracking-wide text-ink-subtle">
-                  Esperando aprobación
+                  Esperando firma
                 </p>
                 <p class="mt-1 text-[12px] leading-snug text-ink-muted">
-                  El jefe recibió la solicitud. Puedes cancelarla mientras siga pendiente.
+                  <template v-if="message.pendingApprover">
+                    {{ message.pendingApprover.name }} recibió la solicitud y debe firmarla desde la
+                    app móvil.
+                  </template>
+                  <template v-else>
+                    La solicitud está heredada y pendiente de asignación. Cualquier administrador
+                    puede atenderla.
+                  </template>
+                  Puedes cancelarla mientras siga pendiente.
                 </p>
                 <button
                   v-if="canCancel"
@@ -892,6 +927,15 @@ onBeforeUnmount(() => {
 
                 <dt class="text-ink-subtle">Documento</dt>
                 <dd class="min-w-0 font-medium text-ink">{{ message.document.title }}</dd>
+
+                <template v-if="message.pendingApprover">
+                  <dt class="text-ink-subtle">Responsable</dt>
+                  <dd class="min-w-0 font-medium text-ink">{{ message.pendingApprover.name }}</dd>
+                </template>
+                <template v-else-if="message.status === 'pending_approval'">
+                  <dt class="text-ink-subtle">Responsable</dt>
+                  <dd class="min-w-0 text-ink-muted">Heredado (sin asignar)</dd>
+                </template>
 
                 <template v-if="message.document.docNumber">
                   <dt class="text-ink-subtle">Número</dt>

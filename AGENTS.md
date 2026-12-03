@@ -132,6 +132,9 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
   copia es un borrador propio, no arrastra número/firmas/mensajes/comparticiones, conserva
   la plantilla si es usable (y la descarta con aviso si no), un enviado también se duplica
   y sin acceso responde 404.
+- `npm run smoke:offices` prueba oficinas y aprobador asignado: CRUD, preview de
+  destinatarios, envío con responsable, visibilidad exclusiva, gate de firma, reasignación
+  y cancelación.
 - `npm run smoke:*` restantes (inbox, annul, numbering, campaign, template-share) necesitan **la API
   levantada** en `SD_API` (por defecto `http://localhost:3101/api`) y **la misma base de
   datos**: importan `src/db/index.js` y firman tokens con `signAccessToken`. Crean

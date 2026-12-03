@@ -584,8 +584,8 @@ let saveInFlight: Promise<boolean> | null = null;
 let previewRequestId = 0;
 
 /**
- * El remitente queda bloqueado mientras el jefe revisa. El administrador
- * aprobador conserva la edición para poder corregir antes de decidir.
+ * El remitente queda bloqueado mientras el responsable de firma revisa. El
+ * administrador aprobador conserva la edición para poder corregir antes de decidir.
  */
 const pendingSenderLocked = computed(
   () => Boolean(pendingMessage.value && !auth.isAdmin),
@@ -1118,7 +1118,7 @@ async function load(): Promise<void> {
 }
 
 /**
- * Carga el mensaje completo del envío pendiente para que el jefe pueda
+ * Carga el mensaje completo del envío pendiente para que el responsable de firma pueda
  * revisarlo y decidir sin salir del editor.
  */
 async function loadReviewMessage(): Promise<void> {
@@ -2735,7 +2735,7 @@ onBeforeUnmount(() => {
 
     <!-- Panel de revisión del envío pendiente -->
     <div v-if="pendingMessage && !locked" class="border-b border-warning/20 bg-warning-soft/50">
-      <!-- Jefe / aprobador -->
+      <!-- Responsable de firma / aprobador -->
       <div v-if="auth.isAdmin" class="flex flex-wrap items-start gap-3 px-4 py-3 text-[13.5px]">
         <ShieldCheck class="mt-0.5 size-5 shrink-0 text-warning" />
         <div class="min-w-0 flex-1">
@@ -2830,7 +2830,7 @@ onBeforeUnmount(() => {
         <span class="flex-1">
           Este documento tiene un envío pendiente de aprobación.
           <template v-if="pendingSenderLocked">
-            Está bloqueado en solo lectura hasta que el jefe lo revise.
+            Está bloqueado en solo lectura hasta que el responsable de firma lo revise.
           </template>
         </span>
         <RouterLink :to="{ name: 'inbox-message', params: { id: pendingMessage.id } }" class="btn btn-outline btn-sm">

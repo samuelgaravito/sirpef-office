@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowRight,
+  Building2,
   ChartNoAxesColumn,
   CornerDownLeft,
   FileText,
@@ -106,6 +107,14 @@ const items = computed<PaletteItem[]>(() => {
       icon: Users,
       group: 'Acciones',
       run: () => void router.push({ name: 'settings-users' }),
+    });
+    actions.push({
+      id: 'action-offices',
+      label: 'Oficinas y firmantes',
+      hint: 'Agrupar personas y designar quién firma',
+      icon: Building2,
+      group: 'Acciones',
+      run: () => void router.push({ name: 'settings-offices' }),
     });
   }
 

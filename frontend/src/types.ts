@@ -1,4 +1,5 @@
 import type {
+  ApproverOption as SharedApproverOption,
   ChromeConfig,
   ChromeKind,
   ChromeSource,
@@ -14,8 +15,14 @@ import type {
   InboxRecipient,
   JSONContent,
   NumberingPreview,
+  OfficeDetail as SharedOfficeDetail,
+  OfficeMember as SharedOfficeMember,
+  OfficeSummary as SharedOfficeSummary,
+  Paginated,
   PendingMessageSummary,
   ResolvedChrome,
+  SendPreview as SharedSendPreview,
+  UserCapabilities as SharedUserCapabilities,
   VariableDef,
   VariableValues,
   VersionKind,
@@ -208,6 +215,16 @@ export interface ListResponse<T> {
   page?: number;
   pageSize?: number;
 }
+
+/* ───────────────────────────── Oficinas ─────────────────────────────── */
+
+export type OfficeSummary = SharedOfficeSummary;
+export type OfficeDetail = SharedOfficeDetail;
+export type OfficeMember = SharedOfficeMember;
+export type ApproverOption = SharedApproverOption;
+export type UserCapabilities = SharedUserCapabilities;
+export type SendPreview = SharedSendPreview;
+export type PaginatedResponse<T> = Paginated<T>;
 
 export type {
   ChromeConfig,

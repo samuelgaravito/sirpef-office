@@ -55,7 +55,7 @@ export const STATUS_STYLES: Record<DocumentStatus, string> = {
 };
 
 export const INBOX_STATUS_LABELS: Record<InboxMessageStatus, string> = {
-  pending_approval: 'Esperando aprobación',
+  pending_approval: 'Esperando firma',
   sent: 'Aprobado y enviado',
   rejected: 'Rechazado',
   cancelled: 'Anulado',
@@ -75,8 +75,8 @@ export function inboxStatusLabel(
 ): string {
   if (status === 'pending_approval') {
     return context === 'pending-approver'
-      ? 'Requiere tu aprobación'
-      : 'Esperando aprobación';
+      ? 'Requiere tu firma'
+      : 'Esperando firma';
   }
   if (status === 'sent') {
     return context === 'recipient' ? 'Enviado' : 'Aprobado y enviado';

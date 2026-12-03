@@ -70,6 +70,12 @@ const router = createRouter({
           component: () => import('@/views/UsersMenusView.vue'),
           meta: { title: 'Usuarios y menús', adminOnly: true, overlay: true },
         },
+        {
+          path: 'settings/offices',
+          name: 'settings-offices',
+          component: () => import('@/views/OfficesView.vue'),
+          meta: { title: 'Oficinas', adminOnly: true, overlay: true },
+        },
       ],
     },
     {

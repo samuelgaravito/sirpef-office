@@ -1,4 +1,4 @@
-import { and, asc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -71,15 +71,15 @@ const membersQuery = z.object({
 });
 
 const memberCountSql = sql<number>`(
-  select count(*)::int from ${users}
-  where ${users.officeId} = ${offices.id} and ${users.isActive} = true
+  select count(*)::int from "users"
+  where "users"."office_id" = ${offices.id} and "users"."is_active" = true
 )`;
 
 const signerCountSql = sql<number>`(
-  select count(*)::int from ${officeSigners}
-  where ${officeSigners.officeId} = ${offices.id}
-    and ${officeSigners.kind} = 'office'
-    and ${officeSigners.validTo} is null
+  select count(*)::int from "office_signers"
+  where "office_signers"."office_id" = ${offices.id}
+    and "office_signers"."kind" = 'office'
+    and "office_signers"."valid_to" is null
 )`;
 
 function serializeOffice(row: {
@@ -107,14 +107,32 @@ async function loadOfficeSummary(id: string): Promise<OfficeSummary | null> {
       name: offices.name,
       description: offices.description,
       isActive: offices.isActive,
-      memberCount: memberCountSql,
-      signerCount: signerCountSql,
     })
     .from(offices)
     .where(eq(offices.id, id))
     .limit(1);
+  if (!row) return null;
 
-  return row ? serializeOffice(row) : null;
+  const [members] = await db
+    .select({ total: count() })
+    .from(users)
+    .where(and(eq(users.officeId, id), eq(users.isActive, true)));
+  const [signers] = await db
+    .select({ total: count() })
+    .from(officeSigners)
+    .where(
+      and(
+        eq(officeSigners.officeId, id),
+        eq(officeSigners.kind, 'office'),
+        isNull(officeSigners.validTo),
+      ),
+    );
+
+  return serializeOffice({
+    ...row,
+    memberCount: Number(members?.total ?? 0),
+    signerCount: Number(signers?.total ?? 0),
+  });
 }
 
 async function assertOffice(id: string): Promise<OfficeSummary> {
@@ -349,14 +367,37 @@ export async function officeRoutes(app: FastifyInstance): Promise<void> {
         name: offices.name,
         description: offices.description,
         isActive: offices.isActive,
-        memberCount: memberCountSql,
-        signerCount: signerCountSql,
       })
       .from(offices)
       .where(query.includeInactive ? undefined : eq(offices.isActive, true))
       .orderBy(asc(offices.name));
 
-    return { items: rows.map(serializeOffice) };
+    const memberRows = await db
+      .select({ officeId: users.officeId, total: count() })
+      .from(users)
+      .where(eq(users.isActive, true))
+      .groupBy(users.officeId);
+    const signerRows = await db
+      .select({ officeId: officeSigners.officeId, total: count() })
+      .from(officeSigners)
+      .where(and(eq(officeSigners.kind, 'office'), isNull(officeSigners.validTo)))
+      .groupBy(officeSigners.officeId);
+    const memberCounts = new Map(
+      memberRows.map((row) => [row.officeId, Number(row.total)]),
+    );
+    const signerCounts = new Map(
+      signerRows.map((row) => [row.officeId, Number(row.total)]),
+    );
+
+    return {
+      items: rows.map((row) =>
+        serializeOffice({
+          ...row,
+          memberCount: memberCounts.get(row.id) ?? 0,
+          signerCount: signerCounts.get(row.id) ?? 0,
+        }),
+      ),
+    };
   });
 
   /** Oficina del usuario actual. */

@@ -17,7 +17,7 @@ import { WebSocket } from 'ws';
 
 import { buildApp } from '../src/app.js';
 import { db, sql } from '../src/db/index.js';
-import { documents, users } from '../src/db/schema.js';
+import { documents, officeSigners, offices, users } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
 import { publishInboxEvent } from '../src/modules/realtime/events.js';
@@ -78,6 +78,19 @@ async function main(): Promise<void> {
     .returning();
 
   if (!admin || !member) throw new Error('Se necesitan un admin y un member activos');
+
+  const [office] = await db
+    .insert(offices)
+    .values({ name: `Oficina realtime ${Date.now()}` })
+    .returning();
+  if (!office) throw new Error('No se pudo crear la oficina');
+  await db.update(users).set({ officeId: office.id }).where(eq(users.id, member.id));
+  await db.insert(officeSigners).values({
+    officeId: office.id,
+    userId: admin.id,
+    kind: 'office',
+    createdBy: admin.id,
+  });
 
   const tokenFor = (user: typeof admin): Promise<string> =>
     signAccessToken({
@@ -215,6 +228,7 @@ async function main(): Promise<void> {
     const submitted = await call<{ id: string; status: string }>('/inbox', memberToken, 'POST', {
       documentId,
       recipientIds: [admin.id],
+      approverId: admin.id,
       subject: 'Revisión de tiempo real',
       body: 'Adjunto el memo para revisión.',
       expectedVersion: created.body.document.version,
@@ -261,6 +275,7 @@ async function main(): Promise<void> {
     if (createdDocumentIds.length > 0) {
       await db.delete(documents).where(inArray(documents.id, createdDocumentIds));
     }
+    await db.delete(offices).where(eq(offices.id, office.id));
     await db.delete(users).where(eq(users.id, member.id));
     await sql.end({ timeout: 5 });
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bell, BellOff, BellRing, Check, CheckCircle2, ClipboardCopy, ExternalLink, KeyRound, Laptop, Loader2, Plus, RefreshCw, Save, Server, Sparkles, Trash2, UserRound, Users, XCircle, Zap } from 'lucide-vue-next';
+import { Bell, BellOff, BellRing, Building2, Check, CheckCircle2, ClipboardCopy, ExternalLink, KeyRound, Laptop, Loader2, Plus, RefreshCw, Save, Server, Sparkles, Trash2, UserRound, Users, XCircle, Zap } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 
 import AppShell from '@/components/layout/AppShell.vue';
@@ -683,6 +683,24 @@ onUnmounted(() => {
           <RouterLink :to="{ name: 'settings-users' }" class="btn btn-outline">
             <Users class="size-4" />
             Gestionar menús por usuario
+          </RouterLink>
+        </div>
+      </section>
+
+      <!-- Oficinas (solo administradores) -->
+      <section v-if="auth.isAdmin" class="card mt-5 p-5">
+        <header class="mb-4 flex items-center gap-2">
+          <Building2 class="size-4 text-ink-muted" />
+          <h2 class="text-[14px] font-semibold">Oficinas</h2>
+        </header>
+        <p class="text-[12.5px] leading-relaxed text-ink-muted">
+          Agrupa a las personas por oficina y designa quién firma los envíos de cada una.
+          Las oficinas se conservan aunque queden inactivas.
+        </p>
+        <div class="mt-4 flex justify-end">
+          <RouterLink :to="{ name: 'settings-offices' }" class="btn btn-outline">
+            <Building2 class="size-4" />
+            Gestionar oficinas y firmantes
           </RouterLink>
         </div>
       </section>

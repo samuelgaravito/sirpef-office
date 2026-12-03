@@ -82,10 +82,23 @@ const tabBadgeClass: Record<Scope, string> = {
   sent: 'bg-success text-white',
 };
 
+/**
+ * Un pendiente de Recibidos requiere tu firma si eres administrador y el
+ * responsable asignado eres tú. Los pendientes heredados (sin responsable)
+ * siguen abiertos a cualquier administrador.
+ */
+function isMyPending(message: InboxMessageSummary): boolean {
+  if (message.senderId === auth.user?.id) return false;
+  if (!auth.isAdmin) return false;
+  // Los pendientes heredados no son aprobables hasta que tengan responsable:
+  // no deben aparecer como «Requiere tu firma».
+  return message.pendingApproverName === auth.user?.name;
+}
+
 /** Qué contexto tiene el usuario sobre cada mensaje del listado. */
 function chipContext(message: InboxMessageSummary): InboxStatusContext {
   if (message.status === 'pending_approval') {
-    return scope.value === 'received' && auth.isAdmin
+    return scope.value === 'received' && isMyPending(message)
       ? 'pending-approver'
       : 'pending-owner';
   }
@@ -93,6 +106,13 @@ function chipContext(message: InboxMessageSummary): InboxStatusContext {
     return scope.value === 'received' ? 'recipient' : 'result';
   }
   return 'result';
+}
+
+/** Texto del responsable de firma para un pendiente. */
+function pendingApproverText(message: InboxMessageSummary): string {
+  return message.pendingApproverName
+    ? `Esperando la firma de ${message.pendingApproverName}`
+    : 'Esperando firma (solicitud heredada)';
 }
 
 /** Barra lateral: ámbar si requiere aprobación, azul si es nuevo. */
@@ -115,12 +135,16 @@ const messageGroups = computed<MessageGroup[]>(() => {
     return [{ title: '', tone: 'default', items: messages.value }];
   }
 
-  const pending = messages.value.filter((message) => message.status === 'pending_approval');
-  const rest = messages.value.filter((message) => message.status !== 'pending_approval');
+  const pending = messages.value.filter(
+    (message) => message.status === 'pending_approval' && isMyPending(message),
+  );
+  const rest = messages.value.filter(
+    (message) => message.status !== 'pending_approval' || !isMyPending(message),
+  );
   const groups: MessageGroup[] = [];
 
   if (pending.length > 0) {
-    groups.push({ title: 'Requiere tu aprobación', tone: 'warning', items: pending });
+    groups.push({ title: 'Requiere tu firma', tone: 'warning', items: pending });
   }
   if (rest.length > 0 || pending.length === 0) {
     groups.push({
@@ -176,9 +200,13 @@ const emptyDescription = computed(() => {
 function rowContext(message: InboxMessageSummary): string {
   const recipients = `Para ${message.recipientCount} destinatario${message.recipientCount === 1 ? '' : 's'}`;
   if (scope.value === 'sent') {
+    if (message.status === 'pending_approval') return pendingApproverText(message);
     return message.senderId === auth.user?.id
       ? recipients
       : `Enviado por ${message.senderName}`;
+  }
+  if (message.status === 'pending_approval' && message.pendingApproverName) {
+    return `De ${message.senderName} · Responsable: ${message.pendingApproverName}`;
   }
   return `De ${message.senderName}`;
 }
@@ -336,7 +364,7 @@ onUnmounted(() => {
               v-if="group.tone === 'warning'"
               class="ml-auto text-[12.5px] text-ink-muted"
             >
-              Revisa y aprueba o rechaza
+              Revisa y firma desde la app móvil
             </span>
           </header>
 
@@ -365,6 +393,13 @@ onUnmounted(() => {
                 {{ message.subject }}
               </span>
               <InboxStatusChip :status="message.status" :context="chipContext(message)" />
+              <span
+                v-if="message.status === 'pending_approval' && !message.pendingApproverName"
+                class="chip !bg-surface-hover !text-ink-subtle"
+                title="Solicitud anterior a la asignación por oficina: cualquier administrador puede atenderla."
+              >
+                Heredado
+              </span>
               <span
                 v-if="message.unread && scope !== 'received'"
                 class="inline-flex items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Building2,
   ChevronDown,
   Command,
   Inbox,
@@ -271,6 +272,14 @@ async function signOut(): Promise<void> {
             >
               <Users class="size-4" />
               Usuarios y menús
+            </RouterLink>
+            <RouterLink
+              v-if="auth.isAdmin"
+              :to="{ name: 'settings-offices' }"
+              class="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+            >
+              <Building2 class="size-4" />
+              Oficinas
             </RouterLink>
             <button
               type="button"

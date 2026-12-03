@@ -178,6 +178,18 @@ async function main(): Promise<void> {
     );
     assert(mine.body.office?.id === office.id, 'El asistente ve su oficina');
 
+    const members = await call<{ items: Array<{ id: string }>; total: number }>(
+      app,
+      `/api/offices/${office.id}/members`,
+      senderToken,
+    );
+    assert(
+      members.status === 200 &&
+        members.body.total === 3 &&
+        members.body.items.some((item) => item.id === approver.id),
+      'El roster de la oficina devuelve sus miembros activos',
+    );
+
     const capabilities = await call<{ office: { id: string } | null }>(
       app,
       '/api/auth/capabilities',
