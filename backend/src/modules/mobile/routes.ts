@@ -39,6 +39,7 @@ import {
   notFound,
 } from '../../lib/errors.js';
 import { toPublicUser } from '../../lib/mappers.js';
+import { canonicalContentHash } from '../../lib/signature.js';
 import { sha256Hex } from '../../lib/stable-json.js';
 import { approveAndSeal } from './approve-and-seal.js';
 import { publishInboxEvent, publishRealtimeEvent } from '../realtime/events.js';
@@ -89,7 +90,9 @@ const exportUnlockSchema = z.object({
 });
 
 const approveAndSignSchema = signatureSchema.extend({
-  expectedVersion: z.number().int().positive(),
+  // Compatibilidad: la versión real la manda el desafío. Los clientes nuevos
+  // pueden omitirla; los antiguos pueden seguir enviándola.
+  expectedVersion: z.number().int().positive().optional(),
   subject: z.string().trim().min(1).max(240).optional(),
   body: z.string().max(5_000).optional(),
   allowSenderExport: z.boolean().default(false),
@@ -357,7 +360,11 @@ async function listReceived(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -412,7 +419,11 @@ async function listPending(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -465,7 +476,11 @@ async function listSent(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -512,7 +527,11 @@ async function listNeedsSignature(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -559,7 +578,11 @@ async function listSigned(
       status: documentMessages.status,
       documentStatus: documents.status,
       docNumber: documents.docNumber,
-      version: documentMessages.documentVersion,
+      // La app necesita la versión **actual** del documento: es la que usan
+      // anulación y edición de emergencia, y la que valida el desafío. La
+      // versión enviada del mensaje queda inmutable para «Restaurar versión
+      // enviada» y el aviso de cambios.
+      version: documents.version,
       createdAt: documentMessages.createdAt,
       approvedAt: documentMessages.approvedAt,
       approvedById: documentMessages.approvedById,
@@ -885,6 +908,22 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true, id };
   });
 
+  /**
+   * Metadatos de la vista previa sin generar el PDF. La app los consulta al
+   * volver del segundo plano para detectar cambios aunque el documento ya no
+   * esté en la página actual de la lista.
+   */
+  app.get('/mobile/documents/:id/preview-meta', async (request) => {
+    const auth = await authenticate(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const { document } = await assertDocument(auth.sub, id, 'viewer');
+    return {
+      version: document.version,
+      contentSha256: canonicalContentHash(document),
+      updatedAt: document.updatedAt.toISOString(),
+    };
+  });
+
   /** PDF del documento para el visor. `sealed=1` devuelve la copia firmada. */
   app.get('/documents/:id/pdf', async (request, reply) => {
     const auth = await authenticate(request);
@@ -892,6 +931,14 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     const query = z.object({ sealed: z.enum(['0', '1']).default('0') }).parse(request.query);
 
     const { document } = await assertDocument(auth.sub, id, 'viewer');
+
+    // La app cachea la vista previa: estas cabeceras le permiten saber qué
+    // versión exacta tiene y descartarla cuando el documento cambia.
+    const versionHeaders = {
+      'Cache-Control': 'no-store',
+      'X-Document-Version': String(document.version),
+      'X-Content-Sha256': canonicalContentHash(document),
+    };
 
     // Este endpoint alimenta el visor de la app: no es una exportación.
     // La descarga real (PDF/DOCX/HTML desde la web) pasa por el guard de
@@ -922,6 +969,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
         try {
           const pdf = await readFile(sealed.path);
           return reply
+            .headers(versionHeaders)
             .header('Content-Type', 'application/pdf')
             .header('Content-Disposition', 'inline; filename="documento-firmado.pdf"')
             .send(pdf);
@@ -933,6 +981,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
     const pdf = await renderDocumentPdf(document);
     return reply
+      .headers(versionHeaders)
       .header('Content-Type', 'application/pdf')
       .header('Content-Disposition', 'inline; filename="documento.pdf"')
       .send(pdf);

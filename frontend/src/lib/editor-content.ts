@@ -25,6 +25,50 @@ export function readEditorContent(editor: Editor | null | undefined): JSONConten
   return editor.getJSON() as JSONContent;
 }
 
+export interface SetEditorContentOptions {
+  /**
+   * Emite la actualización del editor (y por tanto `onUpdate`) al reemplazar
+   * el documento. Por defecto se silencia para que una carga no marque el
+   * documento como modificado ni dispare el autoguardado.
+   */
+  emitUpdate?: boolean;
+}
+
+/**
+ * Reemplaza el documento del editor **sin añadir la transacción al historial**.
+ *
+ * `editor.commands.setContent` entra en la pila de undo: al cargar un documento
+ * (o hidratar un borrador) el usuario podía deshacer hasta el documento vacío
+ * inicial y el autoguardado lo persistía en blanco. Esta transacción marca
+ * `addToHistory: false` y, salvo que se pida `emitUpdate`, `preventUpdate`.
+ *
+ * Si el contenido no se puede convertir al esquema (o la transacción falla),
+ * cae al `setContent` de TipTap para no dejar el editor sin cargar.
+ */
+export function setEditorContentWithoutHistory(
+  editor: Editor | null | undefined,
+  content: JSONContent | null | undefined,
+  options: SetEditorContentOptions = {},
+): void {
+  if (!editor || editor.isDestroyed) return;
+
+  const emitUpdate = options.emitUpdate ?? false;
+  const safeContent = content ?? EMPTY_EDITOR_DOC;
+
+  try {
+    const doc = editor.schema.nodeFromJSON(safeContent);
+    const { state } = editor;
+    const transaction = state.tr.replaceWith(0, state.doc.content.size, doc.content);
+    transaction.setMeta('addToHistory', false);
+    if (!emitUpdate) transaction.setMeta('preventUpdate', true);
+    editor.view.dispatch(transaction);
+  } catch {
+    // Contenido inválido o editor en un estado transitorio: que TipTap lo
+    // intente con su propia validación y mensajes.
+    editor.commands.setContent(safeContent, { emitUpdate });
+  }
+}
+
 /**
  * Indica si un documento no tiene contenido aprovechable.
  *

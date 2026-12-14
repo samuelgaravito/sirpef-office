@@ -120,6 +120,34 @@ export function variableValueText(value: unknown): string {
 }
 
 /**
+ * Formato único de una variable para el editor, la vista previa, el PDF y el
+ * DOCX. El editor debe decorar con **este** texto, no con `String(value)`:
+ * así el ancho de la línea y la paginación coinciden con la exportación.
+ */
+export function formatVariableValue(value: unknown, type?: string): string {
+  if (value === null || value === undefined) return '';
+  if (type === 'money') {
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return variableValueText(value);
+    return amount.toLocaleString('es-PE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+  if (type === 'date' && typeof value === 'string') {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) {
+      return date.toLocaleDateString('es-PE', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      });
+    }
+  }
+  return variableValueText(value);
+}
+
+/**
  * Sustituye variables en el contenido de una cabecera/pie para que el editor
  * mida el mismo HTML que la vista previa. No expande tablas repetibles.
  */

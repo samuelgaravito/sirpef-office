@@ -7,22 +7,78 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import retrofit2.HttpException
 import java.io.File
+
+/**
+ * Vista previa descargada del servidor. La versión y la huella del contenido
+ * permiten saber si la web modificó el documento después de esta descarga.
+ */
+data class PdfPreview(
+    val file: File,
+    val version: Int?,
+    val contentSha256: String?,
+)
 
 class PdfCache(private val context: Context) {
 
+    /**
+     * Descarga el PDF del documento y devuelve también la versión exacta que
+     * sirvió el backend (`X-Document-Version`). El archivo lleva la versión en
+     * el nombre y se descartan las copias anteriores del mismo documento.
+     */
     suspend fun download(
         api: SirpefApi,
         documentId: String,
         sealed: Boolean,
-    ): File {
-        val file = File(context.cacheDir, "documento-$documentId-${if (sealed) "sellado" else "actual"}.pdf")
-        val body = api.documentPdf(documentId, if (sealed) 1 else 0)
-        body.byteStream().use { input ->
-            file.outputStream().use { output -> input.copyTo(output) }
+        version: Int? = null,
+    ): PdfPreview {
+        val response = api.documentPdf(documentId, if (sealed) 1 else 0)
+        if (!response.isSuccessful) throw HttpException(response)
+        val body = response.body()
+            ?: throw IllegalStateException("La vista previa llegó vacía.")
+
+        val documentVersion = response.headers()["X-Document-Version"]
+            ?.trim()
+            ?.toIntOrNull()
+            ?: version
+        val contentSha256 = response.headers()["X-Content-Sha256"]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val kind = if (sealed) "sellado" else "actual"
+        val versionLabel = documentVersion?.toString() ?: "sin-version"
+        val file = File(context.cacheDir, "documento-$documentId-$kind-v$versionLabel.pdf")
+        val temp = File.createTempFile("documento-$documentId-", ".part", context.cacheDir)
+
+        try {
+            body.byteStream().use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            }
+        } catch (error: Exception) {
+            temp.delete()
+            throw error
+        } finally {
+            body.close()
         }
-        body.close()
-        return file
+
+        if (file.exists()) file.delete()
+        if (!temp.renameTo(file)) {
+            temp.copyTo(file, overwrite = true)
+            temp.delete()
+        }
+
+        // La app solo debe conservar la última vista de cada documento.
+        context.cacheDir.listFiles()?.forEach { old ->
+            if (old.name.startsWith("documento-$documentId-") && old.name != file.name) {
+                old.delete()
+            }
+        }
+
+        return PdfPreview(
+            file = file,
+            version = documentVersion,
+            contentSha256 = contentSha256,
+        )
     }
 
     suspend fun downloadCertificatePdf(api: SirpefApi, documentId: String): File {

@@ -256,10 +256,16 @@ desbloqueo.
 | `POST` | `/api/documents/:id/sign` | Completar el sellado de un envío ya aprobado que quedó sin firma. |
 | `GET` | `/api/documents/:id/certificate` | Certificado JSON del firmante. |
 | `GET` | `/api/documents/:id/certificate.pdf` | Certificado PDF. |
+| `GET` | `/api/mobile/documents/:id/preview-meta` | Versión y hash actuales sin generar el PDF; la app lo consulta al volver del segundo plano. |
 | `GET` | `/api/verify/:token` | Verificación pública del QR. |
 
 Los endpoints de firma exigen la cabecera `X-Device-Id` con el identificador
 opaco que generó la app. La app añade además `Authorization: Bearer <access>`.
+
+`GET /api/documents/:id/pdf` devuelve `X-Document-Version`, `X-Content-Sha256` y
+`Cache-Control: no-store`. La app guarda la versión/hash de la vista previa y
+la compara con la del desafío; si el documento cambió, no permite firmar hasta
+volver a revisarlo.
 
 ## Modelo de datos
 
@@ -712,6 +718,34 @@ motivo. Al primer cambio:
 - el mensaje anterior queda `superseded`;
 - se crea una revisión pendiente;
 - el aprobador debe volver a aprobar y firmar.
+
+### Corrección del aprobador
+
+El aprobador puede corregir un documento pendiente antes de firmarlo. La app
+firma **la versión actual del documento**, que valida el desafío de firma; no
+la versión que tuviera la lista. La versión enviada del mensaje queda
+**inmutable** para que la bandeja pueda ofrecer **Ver la versión que se envió**
+y **Volver a la versión que se envió** (en Más opciones, con confirmación), y
+para que el aviso de cambios siga siendo honesto. La web no aprueba ni firma:
+la app es la única que firma. La bandeja deja **Corregir antes de firmar** como
+acción visible y el resto (versión enviada, historial, volver a lo enviado) en
+**Más opciones**.
+Para recuperar el contenido bueno de una solicitud ya desincronizada en
+producción:
+`npm run fix:pending-version -- --document <uuid> [--restore <versión>] [--apply]`
+(simula por defecto; no cambia la versión enviada ni la versión del documento a
+mano).
+
+### Sincronización automática de la vista previa
+
+La app escucha `document.updated` y `document.locked`. Si cambia el documento
+que está abierto, descarga de nuevo el PDF (`X-Document-Version`,
+`X-Content-Sha256`, `Cache-Control: no-store`), muestra **«Actualizando la
+vista…»**, limpia firma, decisión y TOTP, y no permite firmar hasta que la
+vista mostrada coincida con la versión/hash del desafío. Al volver del segundo
+plano consulta `GET /api/mobile/documents/:id/preview-meta` para detectar
+cambios aunque el documento ya no esté en la página actual de la lista. La
+pantalla muestra **«Vista actualizada»** y «Esta es la versión que firmarás».
 
 La web detecta la autorización automáticamente: en la bandeja aparece el aviso
 y el botón **«Editar de emergencia»**, y el editor se abre desbloqueado. Si la

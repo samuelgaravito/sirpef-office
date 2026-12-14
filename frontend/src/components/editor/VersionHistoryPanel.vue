@@ -1,8 +1,22 @@
 <script setup lang="ts">
-import { Eye, GitCompareArrows, History, RotateCcw, X } from 'lucide-vue-next';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import {
+  Download,
+  Eye,
+  GitCompareArrows,
+  History,
+  Info,
+  RotateCcw,
+  Save,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Undo2,
+  X,
+} from 'lucide-vue-next';
+import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue';
 
 import { api } from '@/api/client';
+import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseSpinner from '@/components/ui/BaseSpinner.vue';
 import { useToast } from '@/composables/useToast';
 import { diffBlocks, diffStats } from '@/lib/diff';
@@ -32,11 +46,30 @@ const selected = ref<number | null>(null);
 const snapshot = ref<VersionRecord | null>(null);
 const mode = ref<'diff' | 'preview'>('diff');
 const previewHtml = ref('');
+/** Por defecto solo se muestran los hitos; los autoguardados quedan ocultos. */
+const showAll = ref(false);
+const restoreConfirmOpen = ref(false);
 
 const diff = computed(() => (snapshot.value ? diffBlocks(snapshot.value.content, props.currentContent) : []));
 const stats = computed(() => diffStats(diff.value));
 
 const isCurrent = computed(() => selected.value === props.currentVersion);
+
+/** Hitos: todo lo que no sea un autoguardado. */
+const milestones = computed(() => versions.value.filter((version) => version.kind !== 'auto'));
+const visibleVersions = computed(() =>
+  showAll.value ? versions.value : milestones.value,
+);
+const onlyAutos = computed(
+  () => versions.value.length > 0 && milestones.value.length === 0,
+);
+
+/** Al ocultar los autoguardados puede quedar seleccionada una versión invisible. */
+function onShowAllChange(): void {
+  if (visibleVersions.value.some((version) => version.version === selected.value)) return;
+  const first = visibleVersions.value[0];
+  if (first) void loadVersion(first.version);
+}
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -44,12 +77,19 @@ async function load(): Promise<void> {
     const data = await api.get<ListResponse<VersionSummary>>(`/documents/${props.documentId}/versions`);
     versions.value = data.items;
     // Si el editor pide una versión concreta (por ejemplo, la enviada a
-    // aprobación), se compara esa; si no, la anterior con la actual.
+    // aprobación), se compara esa. Si no, la anterior con la actual, tomando
+    // como referencia los hitos y no los autoguardados.
     const preferred =
       props.initialVersion && data.items.some((item) => item.version === props.initialVersion)
         ? props.initialVersion
         : null;
-    const initial = preferred ?? data.items[1]?.version ?? data.items[0]?.version ?? null;
+    const milestonesOnly = data.items.filter((item) => item.kind !== 'auto');
+    const initial =
+      preferred ??
+      (milestonesOnly.length > 0
+        ? milestonesOnly[1]?.version ?? milestonesOnly[0]?.version
+        : data.items[0]?.version) ??
+      null;
     selected.value = initial;
     if (initial) await loadVersion(initial);
   } catch (error) {
@@ -96,42 +136,103 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
+      // Cada apertura vuelve a la vista de hitos, sin autoguardados.
+      showAll.value = false;
+      restoreConfirmOpen.value = false;
       void load();
       document.addEventListener('keydown', onKeydown);
     } else {
+      restoreConfirmOpen.value = false;
       document.removeEventListener('keydown', onKeydown);
     }
   },
 );
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') emit('close');
+  if (event.key !== 'Escape') return;
+  // La confirmación de restauración se cierra sola; el panel no debe hacerlo también.
+  if (restoreConfirmOpen.value) return;
+  emit('close');
 }
 
 onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
+
+/** Abre la confirmación; restaurar nunca se ejecuta con un solo clic. */
+function askRestore(): void {
+  if (!selected.value || !props.canRestore || isCurrent.value || restoring.value || !snapshot.value) {
+    return;
+  }
+  restoreConfirmOpen.value = true;
+}
 
 async function restore(): Promise<void> {
   if (!selected.value || restoring.value) return;
   restoring.value = true;
   try {
     await api.post(`/documents/${props.documentId}/restore/${selected.value}`);
-    toast.success(`Versión ${selected.value} restaurada`);
+    restoreConfirmOpen.value = false;
+    toast.success('Volvió la versión elegida. Revísala y fírmala desde la app Firma.');
     emit('restored');
     emit('close');
   } catch (error) {
-    toast.failure(error, 'No se pudo restaurar');
+    toast.failure(error, 'No se pudo restaurar la versión');
   } finally {
     restoring.value = false;
   }
 }
 
-const kindLabels: Record<string, string> = {
-  auto: 'Autoguardado',
-  manual: 'Punto de control',
-  ai: 'Redacción IA',
-  export: 'Exportación',
-  restore: 'Restauración',
-};
+/**
+ * El backend guarda tipos que el contrato compartido aún no lista, como
+ * `emergency`; se leen como texto para no perder sus acciones.
+ */
+type VersionEntry = Omit<VersionSummary, 'kind'> & { kind: string };
+
+/**
+ * El historial se lee como una lista de acciones, no de números: la nota del
+ * servidor ya cuenta qué pasó («Enviado a aprobación», «Restaurada la versión
+ * 2»…) y el tipo cubre los casos sin nota.
+ */
+function versionLabel(version: VersionEntry): string {
+  const note = version.note.trim();
+  if (version.kind === 'manual' && note) return note;
+  if (version.kind === 'emergency') return 'Edición de emergencia';
+  if (version.kind === 'restore') return 'Restauración';
+  if (version.kind === 'ai') return 'Redacción con IA';
+  if (version.kind === 'export') return 'Exportación';
+  if (version.kind === 'manual') return 'Punto de control';
+  if (version.kind === 'auto') return 'Autoguardado';
+  return note || 'Cambio';
+}
+
+/** Nota que añade detalle a la acción (motivo, versión restaurada, modelo…). */
+function versionNote(version: VersionEntry): string {
+  const note = version.note.trim();
+  if (!note || version.kind === 'manual') return '';
+  if (version.kind === 'emergency') {
+    return note.replace(/^Edición de emergencia:\s*/i, '');
+  }
+  return note === versionLabel(version) ? '' : note;
+}
+
+function versionIcon(version: VersionEntry): Component {
+  if (version.kind === 'emergency') return ShieldAlert;
+  if (version.kind === 'restore') return Undo2;
+  if (version.kind === 'ai') return Sparkles;
+  if (version.kind === 'export') return Download;
+  if (version.kind === 'manual') {
+    const note = version.note.toLowerCase();
+    if (note.includes('enviado') || note.includes('aprobado')) return Send;
+    return Save;
+  }
+  return Save;
+}
+
+function versionTone(version: VersionEntry): string {
+  if (version.kind === 'emergency' || version.kind === 'restore') return 'text-warning';
+  if (version.kind === 'ai') return 'text-accent';
+  if (version.kind === 'manual') return 'text-ink-muted';
+  return 'text-ink-subtle';
+}
 </script>
 
 <template>
@@ -175,26 +276,58 @@ const kindLabels: Record<string, string> = {
 
         <div v-else class="flex min-h-0 flex-1">
           <!-- Lista -->
-          <div class="w-[190px] shrink-0 overflow-y-auto border-r border-hairline bg-surface-muted/40">
-            <button
-              v-for="version in versions"
-              :key="version.id"
-              type="button"
-              :class="[
-                'block w-full border-b border-hairline px-3 py-2.5 text-left transition-colors',
-                selected === version.version ? 'bg-accent-soft/60' : 'hover:bg-surface-hover',
-              ]"
-              @click="loadVersion(version.version)"
-            >
-              <span class="flex items-center justify-between">
-                <span class="text-[12.5px] font-semibold">v{{ version.version }}</span>
-                <span v-if="version.version === currentVersion" class="chip !h-4 !px-1.5 !text-[10px]">actual</span>
-              </span>
-              <span class="mt-0.5 block truncate text-[11px] text-ink-muted">
-                {{ kindLabels[version.kind] ?? version.kind }}
-              </span>
-              <span class="mt-0.5 block text-[10.5px] text-ink-subtle">{{ relativeTime(version.createdAt) }}</span>
-            </button>
+          <div class="flex w-[190px] shrink-0 flex-col border-r border-hairline bg-surface-muted/40">
+            <label class="flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-2 text-[11.5px] font-medium text-ink-muted">
+              <input v-model="showAll" type="checkbox" class="accent-[var(--color-accent)]" @change="onShowAllChange" />
+              Ver todos los cambios
+            </label>
+            <div class="min-h-0 flex-1 overflow-y-auto">
+              <p
+                v-if="onlyAutos && !showAll"
+                class="flex items-start gap-1.5 px-3 py-4 text-[11.5px] leading-snug text-ink-muted"
+              >
+                <Info class="mt-0.5 size-3.5 shrink-0 text-ink-subtle" />
+                <span>
+                  Solo hay autoguardados. Activa «Ver todos los cambios» para consultarlos.
+                </span>
+              </p>
+              <button
+                v-for="version in visibleVersions"
+                :key="version.id"
+                type="button"
+                :class="[
+                  'block w-full border-b border-hairline px-3 py-2.5 text-left transition-colors',
+                  selected === version.version ? 'bg-accent-soft/60' : 'hover:bg-surface-hover',
+                ]"
+                @click="loadVersion(version.version)"
+              >
+                <span class="flex items-start gap-1.5">
+                  <component
+                    :is="versionIcon(version)"
+                    :class="['mt-0.5 size-3.5 shrink-0', versionTone(version)]"
+                  />
+                  <span class="min-w-0 flex-1">
+                    <span class="flex items-center justify-between gap-1">
+                      <span
+                        class="min-w-0 truncate text-[12.5px] font-medium leading-snug text-ink"
+                        :title="versionLabel(version)"
+                      >
+                        {{ versionLabel(version) }}
+                      </span>
+                      <span v-if="version.version === currentVersion" class="chip !h-4 shrink-0 !px-1.5 !text-[10px]">actual</span>
+                    </span>
+                    <span v-if="versionNote(version)" class="mt-0.5 block truncate text-[11px] text-ink-muted">
+                      {{ versionNote(version) }}
+                    </span>
+                    <span class="mt-0.5 block truncate text-[10.5px] text-ink-subtle">
+                      <span :title="`Versión ${version.version}`">v{{ version.version }}</span>
+                      <template v-if="version.authorName"> · {{ version.authorName }}</template>
+                    </span>
+                    <span class="block text-[10.5px] text-ink-subtle">{{ relativeTime(version.createdAt) }}</span>
+                  </span>
+                </span>
+              </button>
+            </div>
           </div>
 
           <!-- Detalle -->
@@ -231,11 +364,26 @@ const kindLabels: Record<string, string> = {
               </div>
 
               <template v-else-if="snapshot">
-                <p class="mb-3 text-[11px] text-ink-subtle">
-                  {{ formatDateTime(snapshot.createdAt) }}
-                  <template v-if="snapshot.authorName"> · {{ snapshot.authorName }}</template>
-                  <template v-if="snapshot.note"> · {{ snapshot.note }}</template>
-                </p>
+                <div class="mb-3">
+                  <p class="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
+                    <component
+                      :is="versionIcon(snapshot)"
+                      :class="['size-3.5 shrink-0', versionTone(snapshot)]"
+                    />
+                    <span class="min-w-0">{{ versionLabel(snapshot) }}</span>
+                    <span
+                      class="ml-auto shrink-0 text-[10.5px] font-normal text-ink-subtle"
+                      :title="`Versión ${snapshot.version}`"
+                    >v{{ snapshot.version }}</span>
+                  </p>
+                  <p class="mt-0.5 text-[11px] text-ink-subtle">
+                    {{ formatDateTime(snapshot.createdAt) }}
+                    <template v-if="snapshot.authorName"> · {{ snapshot.authorName }}</template>
+                  </p>
+                  <p v-if="versionNote(snapshot)" class="mt-1 text-[11.5px] leading-snug text-ink-muted">
+                    {{ versionNote(snapshot) }}
+                  </p>
+                </div>
 
                 <div v-if="mode === 'preview'" class="overflow-hidden rounded-lg border border-hairline">
                   <iframe
@@ -270,22 +418,56 @@ const kindLabels: Record<string, string> = {
             </div>
 
             <footer class="flex items-center justify-between gap-2 border-t border-hairline px-4 py-3">
-              <p class="text-[11px] text-ink-subtle">
-                Comparando v{{ selected ?? '—' }} con la versión actual (v{{ currentVersion }})
+              <p
+                class="text-[11px] text-ink-subtle"
+                :title="selected ? 'Comparando esta versión con la actual' : undefined"
+              >
+                Comparando con la versión actual
               </p>
               <button
                 type="button"
                 class="btn btn-outline btn-sm"
                 :disabled="!canRestore || isCurrent || restoring || !snapshot"
-                @click="restore"
+                @click="askRestore"
               >
                 <RotateCcw class="size-3.5" />
-                {{ restoring ? 'Restaurando…' : 'Restaurar' }}
+                {{ restoring ? 'Restaurando…' : 'Restaurar esta versión' }}
               </button>
             </footer>
           </div>
         </div>
       </aside>
     </Transition>
+
+    <BaseModal
+      :open="restoreConfirmOpen"
+      title="Volver a esta versión"
+      size="sm"
+      @close="restoreConfirmOpen = false"
+    >
+      <p class="text-[13.5px] leading-relaxed text-ink-muted">
+        Se descartarán los cambios posteriores a esta versión. Después tendrás que
+        revisarla y firmarla de nuevo desde la app.
+      </p>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-outline"
+          :disabled="restoring"
+          @click="restoreConfirmOpen = false"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="restoring"
+          @click="restore"
+        >
+          <RotateCcw v-if="!restoring" class="size-4" />
+          {{ restoring ? 'Restaurando…' : 'Volver a esta versión' }}
+        </button>
+      </template>
+    </BaseModal>
   </Teleport>
 </template>

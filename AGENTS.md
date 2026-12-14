@@ -128,6 +128,21 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
 - `npm run smoke:emergency-edit` prueba la edición de emergencia con TOTP: solo el
   aprobador, la bandeja muestra la autorización, mensaje y certificado anteriores
   supersedidos y revisión pendiente.
+- `npm run smoke:pending-version` prueba la versión de la solicitud contra PostgreSQL:
+  si el aprobador corrige un pendiente, la app recibe la versión **actual** del
+  documento (`documents.version`), la versión enviada del mensaje queda inmutable y
+  el remitente sigue bloqueado. **No necesita Chrome.**
+- `npm run smoke:layout` prueba `POST /api/documents/:id/layout`: el editor recibe el
+  `DocumentPageLayout` medido en Chrome, con `pageBlocks` y `supported:false` cuando
+  una tabla larga se parte. **Necesita PostgreSQL y Chrome**, no la API levantada.
+- `npm run smoke:editor-layout` comprueba en un navegador real que el editor aplica
+  ese layout con un pie de 52 mm: mismas hojas, mismos top/altos y mismo primer bloque
+  por hoja que la vista previa. Necesita la web de desarrollo, la API, PostgreSQL y
+  Chrome.
+- `npm run fix:pending-version -- --document <uuid> [--restore <versión>] [--apply]`
+  recupera el contenido bueno de una solicitud pendiente (simulación por defecto).
+  No toca `document_messages.document_version` ni `documents.version` a mano: la app
+  firma la versión actual, que valida el desafío.
 - `npm run smoke:duplicate` prueba la duplicación de documentos contra PostgreSQL: la
   copia es un borrador propio, no arrastra número/firmas/mensajes/comparticiones, conserva
   la plantilla si es usable (y la descarta con aviso si no), un enviado también se duplica
@@ -241,6 +256,6 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d
   `docs/FIREBASE.md` = pasos para activar FCM en Android; `docs/TOKEN.md` = segunda app
   Android, TOTP, vinculación, recuperación, retorno a Firma y edición de emergencia.
 - La tabla de variables del README y `docs/ARQUITECTURA.md` están **al día** con el código
-  (`ACCESS_TOKEN_TTL=8h`, `REFRESH_TOKEN_TTL_DAYS=90`, **4 diseños** y **32 tablas**), pero
+  (`ACCESS_TOKEN_TTL=8h`, `REFRESH_TOKEN_TTL_DAYS=90`, **4 diseños** y **35 tablas**), pero
   compruébalo: si vuelve a haber discrepancia, **manda el código ejecutable**.
 - Si el README y el código discrepan, **manda el código ejecutable**.

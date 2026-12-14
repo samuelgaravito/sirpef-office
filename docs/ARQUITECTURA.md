@@ -82,7 +82,7 @@ backend/src/
   app.ts                 # Fastify, CORS, cookies, errores, registro de módulos
   env.ts                 # Lectura y validación de variables de entorno
   db/
-    schema.ts            # 32 tablas Drizzle
+    schema.ts            # 35 tablas Drizzle
     index.ts             # Pool pg + drizzle
     template-seeds.ts    # 4 diseños + 8 plantillas
     seed.ts              # Admin, diseños y plantillas
@@ -141,7 +141,7 @@ frontend/src/
 
 ## 4. Modelo de datos
 
-32 tablas en PostgreSQL (`backend/src/db/schema.ts`):
+35 tablas en PostgreSQL (`backend/src/db/schema.ts`):
 
 ```text
 users ─┬─< refresh_tokens
@@ -161,7 +161,9 @@ document_counters (series_id, year) → secuencia emitida al oficializar
 
 | Tabla | Campos relevantes | Notas |
 | --- | --- | --- |
-| `users` | `email` único, `password_hash`, `name`, `role`, `avatar_url` | `role` ∈ `admin`/`member`. |
+| `users` | `email` único, `password_hash`, `name`, `role`, `avatar_url`, `office_id` | `role` ∈ `admin`/`member`. `office_id` es la oficina de la persona (una por persona; ver `docs/OFICINAS.md`). |
+| `offices` | `name` único, `description`, `is_active`, `sva_ministerio_id`, `parent_id` | Agrupación de personas y destinatarios. Se desactiva, no se borra. `sva_ministerio_id` y `parent_id` quedan reservados para SVA y jerarquía. |
+| `office_signers` | `office_id`, `user_id`, `kind`, `valid_from`, `valid_to`, `created_by`, `ended_reason` | Firmantes por oficina (`office`) y respaldos globales (`backup`) con historial: al cesar se cierra `valid_to`, no se borra. Solo admins activos; el remitente no puede firmar su propio envío. |
 | `refresh_tokens` | `token_hash`, `user_id`, `expires_at`, `revoked_at`, `user_agent`, `ip` | Rotación: al refrescar se revoca el anterior y se inserta uno nuevo. |
 | `designs` | `tokens` JSONB, `is_shared`, `owner_id`, `is_current` | Los tokens siguen `DesignTokens`. El diseño conserva su formato histórico de encabezado/pie; se adapta a `ChromeConfig` al resolver. `is_current` marca el **diseño en uso** de la cuenta: es el que dibujan todas sus plantillas. Índice único parcial `(owner_id) WHERE is_current`: solo uno por cuenta. Los documentos guardan el diseño concreto y quedan congelados. |
 | `templates` | `body` JSONB, `schema` JSONB, `doc_type`, `design_id`, `header`, `footer`, `ai_instructions`, `ai_style`, `is_shared`, `numbering_enabled` | `schema: VariableDef[]`. `header`/`footer` son `ChromeConfig` o `null` (heredar del diseño). La numeración se activa por plantilla y su serie la declara la propia serie (`numbering_series.template_id`). De la numeración solo queda aquí el interruptor: el prefijo, el número inicial, los dígitos y el reinicio anual viven en la serie. |
@@ -169,7 +171,8 @@ document_counters (series_id, year) → secuencia emitida al oficializar
 | `documents` | `content` JSONB, `data` JSONB, `doc_number`, `numbering_series_id`, `numbering_prefix/year/value`, `version`, `status`, `design_id`, `template_id`, `header`, `footer`, `locked_at`, `locked_by` | `version` se incrementa en cada guardado real (un guardado idéntico no escribe). `doc_number` queda `NULL` mientras el documento es borrador y se asigna al oficializarlo. `numbering_*` guarda la identidad de la serie emisora. `header`/`footer` son sobrescrituras o `null` (heredar). `locked_at` sella el memo aprobado y enviado. |
 | `document_versions` | `version`, `content`, `data`, `header`, `footer`, `kind`, `created_by`, `note` | `kind` ∈ `auto/manual/ai/export/restore`; la instantánea permite restaurar las bandas. |
 | `document_shares` | `document_id`, `user_id`, `permission` | Único por par documento/usuario. |
-| `document_messages` | `document_id`, `sender_id`, `subject`, `body`, `status`, `document_version`, `approved_by_id`, `sent_at`, `sender_read_at`, `allow_sender_edit`, `allow_sender_export` | Envío o solicitud de aprobación de la bandeja. `status` ∈ `pending_approval/sent/rejected/cancelled`. `sender_read_at` marca cuándo el remitente vio el resultado; `allow_sender_edit` indica si puede corregir tras un rechazo; `allow_sender_export` se conserva como histórico: la exportación de memos sellados exige administrador y desbloqueo por QR. Índice único parcial: un solo pendiente por documento. |
+| `document_messages` | `document_id`, `sender_id`, `subject`, `body`, `status`, `document_version`, `approved_by_id`, `approver_id`, `sender_office_id`, `sender_office_name`, `assigned_at`, `assignment_source`, `cancelled_by`, `cancelled_at`, `cancel_reason`, `sent_at`, `sender_read_at`, `allow_sender_edit`, `allow_sender_export` | Envío o solicitud de aprobación de la bandeja. `status` ∈ `pending_approval/sent/rejected/cancelled`. `sender_read_at` marca cuándo el remitente vio el resultado; `allow_sender_edit` indica si puede corregir tras un rechazo; `allow_sender_export` se conserva como histórico: la exportación de memos sellados exige administrador y desbloqueo por QR. Índice único parcial: un solo pendiente por documento. `document_version` es la **foto inmutable de lo enviado**; si el aprobador corrige el pendiente, la app recibe `documents.version` (la actual) y firma la versión que valida el desafío, no la que traía el listado. `approver_id` es el responsable asignado: solo él ve y firma el pendiente; los pendientes legacy sin `approver_id` solo los ven los admins para reasignarlos. |
+| `message_approver_events` | `message_id`, `from_user_id`, `to_user_id`, `actor_id`, `action`, `reason`, `created_at` | Rastro append-only de asignaciones y reasignaciones del responsable de firma. |
 | `document_message_recipients` | `message_id`, `user_id`, `read_at`, `archived_at` | Destinatarios y estado de lectura. `archived_at` se conserva por compatibilidad y ya no se usa en la bandeja. |
 | `document_export_unlocks` | `token_hash` único, `document_id`, `user_id`, `session_id`, `expires_at`, `unlocked_at`, `grant_expires_at`, `consumed_at`, `device_id` | QR de desbloqueo de exportación. El token original no se guarda; se liga a la sesión web que lo pidió y a una sola descarga. `expires_at` limita el QR sin escanear; `grant_expires_at`, la ventana para elegir formato; `consumed_at` marca la descarga ya usada. |
 | `comments` | `document_id`, `author_id`, `body`, `anchor`, `resolved_at` | Reservada para la UI de comentarios. |
@@ -578,6 +581,14 @@ parte por filas (`tableRow`) en trozos que caben en la hoja, repitiendo la fila 
 cabecera y sin cortar dentro de un `rowspan`; el editor sigue mostrando la tabla
 completa (con aviso), pero la vista previa, el HTML, el PDF y el DOCX reciben los
 trozos ya paginados. Los párrafos y las imágenes siguen siendo indivisibles.
+
+**El editor consume ese mismo layout.** `POST /api/documents/:id/layout` recibe el
+contenido actual (aún sin guardar), los datos, el título y las bandas resueltas, y
+devuelve el `DocumentPageLayout` medido en Chrome: alturas, tops y `pageBlocks`. El
+editor aplica esos saltos mediante decoraciones y usa el motor local solo como
+respaldo si el endpoint no responde o si una tabla se partió (`supported:false`). La
+capacidad del editor se mide de la fila `.doc-page-body` con la hoja fijada al alto
+físico, igual que el servidor; así la hoja del editor corta donde corta el PDF.
 
 ### 6.3 PDF
 

@@ -65,12 +65,15 @@ interface SirpefApi {
         @Query("pageSize") pageSize: Int = 20,
     ): DocumentsResponse
 
+    @GET("mobile/documents/{id}/preview-meta")
+    suspend fun previewMeta(@Path("id") documentId: String): PreviewMeta
+
     @GET("documents/{id}/pdf")
     @Streaming
     suspend fun documentPdf(
         @Path("id") documentId: String,
         @Query("sealed") sealed: Int = 0,
-    ): okhttp3.ResponseBody
+    ): retrofit2.Response<okhttp3.ResponseBody>
 
     @POST("mobile/devices")
     suspend fun registerDevice(@Body body: DeviceRequest): DeviceResponse

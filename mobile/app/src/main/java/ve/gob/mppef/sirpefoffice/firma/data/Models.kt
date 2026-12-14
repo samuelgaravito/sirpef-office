@@ -193,6 +193,14 @@ data class DeviceResponse(val device: DeviceInfo)
 @Serializable
 data class DevicesResponse(val items: List<DeviceInfo> = emptyList())
 
+/** Versión/hash actuales del documento, sin descargar el PDF. */
+@Serializable
+data class PreviewMeta(
+    val version: Int,
+    val contentSha256: String,
+    val updatedAt: String? = null,
+)
+
 @Serializable
 data class ChallengeRequest(val messageId: String)
 
@@ -451,6 +459,13 @@ data class ApiErrorBody(
     val msg: String? = null,
     val details: JsonElement? = null,
     val reference: String? = null,
+)
+
+/** Huella de la vista previa que el móvil tiene en pantalla. */
+data class PdfPreviewStamp(
+    val version: Int,
+    val contentSha256: String?,
+    val loadedAt: Long,
 )
 
 data class SignatureCapture(

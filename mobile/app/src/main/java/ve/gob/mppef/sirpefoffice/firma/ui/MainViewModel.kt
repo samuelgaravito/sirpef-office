@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
@@ -56,6 +57,7 @@ import ve.gob.mppef.sirpefoffice.firma.data.MobilePairRequest
 import ve.gob.mppef.sirpefoffice.firma.data.MobileSvaRequest
 import ve.gob.mppef.sirpefoffice.firma.data.PairPreviewResponse
 import ve.gob.mppef.sirpefoffice.firma.data.PairingCodeResponse
+import ve.gob.mppef.sirpefoffice.firma.data.PdfPreviewStamp
 import ve.gob.mppef.sirpefoffice.firma.data.PublicUser
 import ve.gob.mppef.sirpefoffice.firma.data.PushSubscriptionRequest
 import ve.gob.mppef.sirpefoffice.firma.data.RecoveryCodesResponse
@@ -129,6 +131,10 @@ data class UiState(
     val selected: MobileDocument? = null,
     val pdfPages: List<ImageBitmap> = emptyList(),
     val pdfLoading: Boolean = false,
+    val preview: PdfPreviewStamp? = null,
+    val previewRefreshing: Boolean = false,
+    val previewStale: Boolean = false,
+    val previewMessage: String? = null,
     val signature: SignatureCapture? = null,
     val certificate: CertificateDto? = null,
     val pendingRetry: Boolean = false,
@@ -171,6 +177,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private var pdfRequestId = 0
     private var documentsRequestId = 0
     private var realtimeRefreshJob: Job? = null
+    private var previewRefreshJob: Job? = null
     private var pendingMessageId: String? = null
     private var pendingDocumentId: String? = null
     private var pendingLookupTried = false
@@ -213,6 +220,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     /** La sesión se cerró por inactividad o por un login en otro lugar. */
     private fun handleSessionEnded(code: String) {
         if (_state.value.session == null) return
+        previewRefreshJob?.cancel()
         container.realtimeClient.close()
         container.sessionStore.clear()
         container.pdfCache.clear()
@@ -233,6 +241,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     /** La web revocó el teléfono: se borra la sesión y vuelve el alta. */
     private fun handleDeviceRevoked() {
         if (!_state.value.enrolled && _state.value.session == null) return
+        previewRefreshJob?.cancel()
         container.realtimeClient.close()
         container.sessionStore.clear()
         container.sessionStore.clearEnrollment()
@@ -718,8 +727,38 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         container.realtimeClient.close()
         startRealtime()
         viewModelScope.launch {
-            refreshDocumentsQuiet()
+            refreshDocumentsQuietNow()
             refreshBootstrapQuiet()
+
+            // Si la lista ya trae otra versión del documento abierto (la web
+            // lo guardó mientras la app estaba en segundo plano), se recarga
+            // la vista antes de permitir cualquier firma.
+            val snapshot = _state.value
+            if (snapshot.screen != Screen.DOCUMENT) return@launch
+            val selected = snapshot.selected ?: return@launch
+            val item = snapshot.documents.firstOrNull { it.id == selected.id }
+            val listChanged = item != null && item.version != selected.version
+            // Si el documento no está en la página actual de la lista, se
+            // consulta el metadato barato (sin PDF) para no quedarse con una
+            // vista vieja tras volver del segundo plano.
+            val meta = if (listChanged) {
+                null
+            } else {
+                runCatching { container.sirpefApi.previewMeta(selected.documentId) }.getOrNull()
+            }
+            val preview = snapshot.preview
+            val metaChanged =
+                meta != null &&
+                    (
+                        meta.version != (preview?.version ?: selected.version) ||
+                            (
+                                preview?.contentSha256 != null &&
+                                    meta.contentSha256 != preview.contentSha256
+                                )
+                        )
+            if (listChanged || metaChanged) {
+                refreshSelectedPreview()
+            }
         }
     }
 
@@ -761,16 +800,24 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
      */
     private fun startRealtime() {
         container.realtimeClient.connect { text ->
-            val type = runCatching {
-                ApiFactory.json.parseToJsonElement(text)
-                    .jsonObject["type"]
-                    ?.jsonPrimitive
-                    ?.contentOrNull
+            val root = runCatching {
+                ApiFactory.json.parseToJsonElement(text).jsonObject
             }.getOrNull() ?: return@connect
+            val type = root["type"]?.jsonPrimitive?.contentOrNull ?: return@connect
 
             if (type == "mobile.device.revoked") {
                 viewModelScope.launch { handleDeviceRevoked() }
                 return@connect
+            }
+
+            if (type == "document.updated" || type == "document.locked") {
+                val payload = runCatching { root["payload"]?.jsonObject }.getOrNull()
+                val documentId = payload?.get("documentId")?.jsonPrimitive?.contentOrNull
+                val version = payload?.get("version")?.jsonPrimitive?.intOrNull
+                val status = payload?.get("status")?.jsonPrimitive?.contentOrNull
+                if (documentId != null) {
+                    queuePreviewRefresh(documentId, version, status)
+                }
             }
 
             val relevant = type == "connection.ready" ||
@@ -788,6 +835,54 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         if (it.info == null) it.copy(info = "Tienes un documento nuevo en la bandeja.") else it
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Un cambio publicado por la web invalida la vista previa que tiene la
+     * app: se marca como desactualizada y se vuelve a descargar tras un
+     * pequeño debounce (la web puede publicar varios eventos seguidos).
+     */
+    private fun queuePreviewRefresh(documentId: String, version: Int?, status: String?) {
+        val snapshot = _state.value
+        val selected = snapshot.selected ?: return
+        if (selected.documentId != documentId) return
+
+        val previewVersion = snapshot.preview?.version ?: selected.version
+        val statusChanged = status != null &&
+            status != selected.status &&
+            status != selected.documentStatus
+        val changed = version == null ||
+            version != previewVersion ||
+            version != selected.version ||
+            statusChanged
+        if (!changed) return
+
+        // Cualquier cambio invalida la autorización que estuviera abierta.
+        pendingApproval = null
+        pendingAnnulReason = null
+        pendingEmergencyReason = null
+        deferredTotp = null
+        _state.update {
+            it.copy(
+                previewStale = true,
+                previewRefreshing = true,
+                previewMessage = "El documento cambió en la web. Actualizando la vista…",
+                awaitingTotp = false,
+                totpAction = TotpAction.SIGN,
+                totpSubmitting = false,
+                totpError = null,
+                totpPrefill = null,
+                totpPrefillRemaining = null,
+            )
+        }
+
+        previewRefreshJob?.cancel()
+        previewRefreshJob = viewModelScope.launch {
+            delay(800)
+            if (_state.value.selected?.documentId == documentId) {
+                refreshSelectedPreview()
             }
         }
     }
@@ -1080,6 +1175,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun selectDocument(document: MobileDocument) {
         retry = null
         pendingApproval = null
+        previewRefreshJob?.cancel()
         refreshTokenStatus()
         val requestId = ++pdfRequestId
         _state.update {
@@ -1088,6 +1184,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 selected = document,
                 pdfPages = emptyList(),
                 pdfLoading = true,
+                preview = null,
+                previewRefreshing = false,
+                previewStale = false,
+                previewMessage = null,
                 signature = null,
                 certificate = null,
                 pendingRetry = false,
@@ -1105,7 +1205,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             try {
-                val file = withContext(Dispatchers.IO) {
+                val preview = withContext(Dispatchers.IO) {
                     container.pdfCache.download(
                         container.sirpefApi,
                         document.documentId,
@@ -1113,15 +1213,115 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
                 val pages = withContext(Dispatchers.IO) {
-                    container.pdfCache.render(file)
+                    container.pdfCache.render(preview.file)
                 }
                 if (requestId == pdfRequestId) {
-                    _state.update { it.copy(pdfPages = pages, pdfLoading = false) }
+                    val loadedAt = System.currentTimeMillis()
+                    _state.update {
+                        val version = preview.version ?: it.selected?.version ?: document.version
+                        it.copy(
+                            pdfPages = pages,
+                            pdfLoading = false,
+                            preview = PdfPreviewStamp(
+                                version = version,
+                                contentSha256 = preview.contentSha256,
+                                loadedAt = loadedAt,
+                            ),
+                            selected = it.selected?.copy(version = version),
+                            previewRefreshing = false,
+                            previewStale = false,
+                            previewMessage = null,
+                        )
+                    }
                 }
             } catch (error: Exception) {
                 if (requestId == pdfRequestId) {
                     _state.update {
-                        it.copy(pdfLoading = false, error = error.toUserMessage())
+                        it.copy(
+                            pdfLoading = false,
+                            previewStale = it.selected?.let { doc ->
+                                doc.canSign || doc.needsSignature
+                            } ?: false,
+                            previewMessage = "No se pudo cargar la vista previa. Actualiza e inténtalo otra vez.",
+                            error = error.toUserMessage(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Vuelve a descargar la vista del documento abierto. Es la única forma de
+     * volver a habilitar la firma tras un cambio hecho en la web.
+     */
+    fun refreshSelectedPreview() {
+        val snapshot = _state.value
+        val document = snapshot.selected ?: return
+        val requestId = ++pdfRequestId
+        previewRefreshJob?.cancel()
+        retry = null
+        pendingApproval = null
+        pendingAnnulReason = null
+        pendingEmergencyReason = null
+        deferredTotp = null
+        _state.update {
+            it.copy(
+                signature = null,
+                decision = DocumentDecision.NONE,
+                pendingRetry = false,
+                previewRefreshing = true,
+                previewMessage = it.previewMessage ?: "Actualizando la vista…",
+                awaitingTotp = false,
+                totpAction = TotpAction.SIGN,
+                totpSubmitting = false,
+                totpError = null,
+                totpPrefill = null,
+                totpPrefillRemaining = null,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val preview = withContext(Dispatchers.IO) {
+                    container.pdfCache.download(
+                        container.sirpefApi,
+                        document.documentId,
+                        document.signed,
+                    )
+                }
+                val pages = withContext(Dispatchers.IO) {
+                    container.pdfCache.render(preview.file)
+                }
+                if (requestId == pdfRequestId) {
+                    val loadedAt = System.currentTimeMillis()
+                    _state.update {
+                        val version = preview.version ?: it.selected?.version ?: document.version
+                        it.copy(
+                            pdfPages = pages,
+                            pdfLoading = false,
+                            preview = PdfPreviewStamp(
+                                version = version,
+                                contentSha256 = preview.contentSha256,
+                                loadedAt = loadedAt,
+                            ),
+                            selected = it.selected?.copy(version = version),
+                            previewRefreshing = false,
+                            previewStale = false,
+                            previewMessage = "Vista actualizada. Revisa esta versión antes de firmar.",
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                if (requestId == pdfRequestId) {
+                    _state.update {
+                        it.copy(
+                            pdfLoading = false,
+                            previewRefreshing = false,
+                            previewStale = true,
+                            previewMessage = "No se pudo actualizar la vista. Revisa tu conexión e inténtalo otra vez.",
+                            error = error.toUserMessage(),
+                        )
                     }
                 }
             }
@@ -1239,6 +1439,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private fun startSigning(activity: FragmentActivity, signOnly: Boolean) {
         val snapshot = _state.value
         val document = snapshot.selected ?: return
+        if (snapshot.previewRefreshing || snapshot.previewStale || snapshot.preview == null) {
+            _state.update {
+                it.copy(
+                    error = "La vista se está actualizando. Espera y revisa la versión actual antes de firmar.",
+                )
+            }
+            return
+        }
         val capture = snapshot.signature ?: run {
             _state.update { it.copy(error = "Dibuja tu firma antes de continuar.") }
             return
@@ -1265,6 +1473,32 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     ChallengeRequest(document.id),
                 )
                 currentChallenge = challenge
+
+                // El desafío trae la versión real que el servidor va a firmar.
+                // Si no coincide con la vista en pantalla, no se abre el TOTP.
+                val preview = _state.value.preview
+                val hashMismatch = preview != null &&
+                    !preview.contentSha256.isNullOrBlank() &&
+                    challenge.contentSha256 != preview.contentSha256
+                val previewMismatch = preview == null ||
+                    challenge.version != preview.version ||
+                    hashMismatch
+                if (previewMismatch) {
+                    pendingApproval = null
+                    _state.update {
+                        it.copy(
+                            signing = false,
+                            awaitingTotp = false,
+                            signature = null,
+                            decision = DocumentDecision.NONE,
+                            pendingRetry = false,
+                            error = "El documento cambió. Revisa la nueva versión antes de firmar.",
+                        )
+                    }
+                    refreshSelectedPreview()
+                    return@launch
+                }
+
                 val payload = buildSigningPayload(
                     challengeId = challenge.challengeId,
                     documentId = document.documentId,
@@ -1661,7 +1895,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 val response = container.sirpefApi.approveAndSign(
                     messageId = pending.document.id,
                     body = ApproveAndSignRequest(
-                        expectedVersion = pending.document.version,
+                        // El desafío es la fuente de verdad: trae la versión real del
+                        // documento aunque el aprobador lo haya corregido tras enviarlo.
+                        expectedVersion = pending.challenge.version,
                         challengeId = pending.challenge.challengeId,
                         signaturePng = pending.capture.base64,
                         strokes = pending.capture.strokes,
@@ -1702,6 +1938,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         } catch (error: HttpException) {
             val body = parseError(error)
             val approved = isApprovedButUnsigned(body)
+            val changed = error.code() == 409 && !approved
             if (approved) {
                 retry = PendingRetry(
                     pending.document,
@@ -1710,14 +1947,20 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     authorized = true,
                 )
             }
+            if (changed) {
+                retry = null
+                refreshSelectedPreview()
+            }
             _state.update {
                 it.copy(
                     signing = false,
                     pendingRetry = approved,
-                    error = if (approved) {
-                        "El documento quedó aprobado, pero no se pudo estampar la firma. Reintenta el sellado."
-                    } else {
-                        body?.message ?: body?.msg ?: error.toUserMessage()
+                    error = when {
+                        approved ->
+                            "El documento quedó aprobado, pero no se pudo estampar la firma. Reintenta el sellado."
+                        changed ->
+                            "El documento cambió en la web. Revisa la nueva versión antes de firmar."
+                        else -> body?.message ?: body?.msg ?: error.toUserMessage()
                     },
                 )
             }
@@ -1846,13 +2089,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             } catch (error: HttpException) {
                 if (error.code() == 409) {
                     retry = null
+                    refreshSelectedPreview()
                 }
                 _state.update {
                     it.copy(
                         signing = false,
                         pendingRetry = retry != null,
                         error = if (error.code() == 409) {
-                            "El desafío expiró o el documento cambió. Vuelve a abrir el documento y firma de nuevo."
+                            "El documento cambió en la web. Revisa la nueva versión antes de firmar."
                         } else {
                             error.toUserMessage()
                         },
@@ -1875,58 +2119,61 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun refreshDocumentsQuiet() {
+        viewModelScope.launch { refreshDocumentsQuietNow() }
+    }
+
+    private suspend fun refreshDocumentsQuietNow() {
         val requestId = ++documentsRequestId
-        viewModelScope.launch {
-            try {
-                val snapshot = _state.value
-                var page = snapshot.page
-                var response = container.sirpefApi.documents(
+        try {
+            val snapshot = _state.value
+            var page = snapshot.page
+            var response = container.sirpefApi.documents(
+                scope = snapshot.filter.scope,
+                query = snapshot.search.ifBlank { null },
+                page = page,
+                pageSize = snapshot.pageSize,
+            )
+            if (requestId != documentsRequestId) return
+
+            val pageSize = response.pageSize ?: snapshot.pageSize
+            var total = response.total
+                ?: ((page - 1) * pageSize + response.items.size)
+            val pageCount = maxOf(1, (total + pageSize - 1) / pageSize)
+
+            // Si la firma vació la última página, se retrocede una.
+            if (page > pageCount) {
+                page = pageCount
+                response = container.sirpefApi.documents(
                     scope = snapshot.filter.scope,
                     query = snapshot.search.ifBlank { null },
                     page = page,
-                    pageSize = snapshot.pageSize,
+                    pageSize = pageSize,
                 )
-                if (requestId != documentsRequestId) return@launch
-
-                val pageSize = response.pageSize ?: snapshot.pageSize
-                var total = response.total
-                    ?: ((page - 1) * pageSize + response.items.size)
-                val pageCount = maxOf(1, (total + pageSize - 1) / pageSize)
-
-                // Si la firma vació la última página, se retrocede una.
-                if (page > pageCount) {
-                    page = pageCount
-                    response = container.sirpefApi.documents(
-                        scope = snapshot.filter.scope,
-                        query = snapshot.search.ifBlank { null },
-                        page = page,
-                        pageSize = pageSize,
-                    )
-                    if (requestId != documentsRequestId) return@launch
-                    total = response.total ?: total
-                }
-
-                val bootstrap = runCatching { container.sirpefApi.bootstrap() }.getOrNull()
-                if (requestId != documentsRequestId) return@launch
-
-                _state.update {
-                    it.copy(
-                        documents = response.items,
-                        page = page,
-                        pageSize = pageSize,
-                        total = total,
-                        counts = bootstrap?.counts ?: it.counts,
-                    )
-                }
-            } catch (_: Exception) {
-                // La lista se actualizará al volver al inicio.
+                if (requestId != documentsRequestId) return
+                total = response.total ?: total
             }
+
+            val bootstrap = runCatching { container.sirpefApi.bootstrap() }.getOrNull()
+            if (requestId != documentsRequestId) return
+
+            _state.update {
+                it.copy(
+                    documents = response.items,
+                    page = page,
+                    pageSize = pageSize,
+                    total = total,
+                    counts = bootstrap?.counts ?: it.counts,
+                )
+            }
+        } catch (_: Exception) {
+            // La lista se actualizará al volver al inicio.
         }
     }
 
     fun back() {
         retry = null
         pendingApproval = null
+        previewRefreshJob?.cancel()
         pdfRequestId++
         when (_state.value.screen) {
             Screen.SCAN -> cancelScanner()
@@ -1945,6 +2192,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         selected = null,
                         certificate = null,
                         pdfPages = emptyList(),
+                        preview = null,
+                        previewRefreshing = false,
+                        previewStale = false,
+                        previewMessage = null,
                         signature = null,
                         pendingRetry = false,
                         awaitingTotp = false,
@@ -1960,6 +2211,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun logout() {
         searchJob?.cancel()
+        previewRefreshJob?.cancel()
         pdfRequestId++
         documentsRequestId++
         val session = _state.value.session

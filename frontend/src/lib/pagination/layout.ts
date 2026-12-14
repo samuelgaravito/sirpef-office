@@ -3,10 +3,17 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 
 import type { PageGeometry } from './geometry';
 import { DEFAULT_EPSILON_PX, packBlocks } from '@sirpefoffice/shared';
-import type { PackBlock } from '@sirpefoffice/shared';
+import type { DocumentPageLayout, PackBlock } from '@sirpefoffice/shared';
 
 export const PAGE_BREAK_NODE = 'pageBreak';
 export const DEFAULT_PAGE_GAP_PX = 24;
+
+/** Respuesta del endpoint `POST /documents/:id/layout`. */
+export interface ServerLayoutState {
+  supported: boolean;
+  layout: DocumentPageLayout;
+  contentHash: string;
+}
 
 export interface BlockMetric {
   node: PMNode;
@@ -212,6 +219,81 @@ export function buildPaginationLayout(
     pages,
     breaks,
     totalHeightPx: lastPage ? lastPage.topPx + lastPage.heightPx : geometry.pageHeightPx,
+    contentHeightPx,
+    capacityPx: geometry.capacityPx,
+    gapPx,
+  };
+}
+
+/**
+ * Traduce el layout medido por el servidor a las decoraciones del editor.
+ *
+ * `server.pageBlocks` contiene índices de los nodos de nivel superior **sin
+ * contar los saltos de página**, que es exactamente el orden que produce
+ * `measureBlocks` al filtrarlos. Para cada página se busca el primer bloque
+ * que la inicia y se calcula el hueco necesario para que su borde superior
+ * caiga en el top físico que midió Chrome.
+ */
+export function buildServerPaginationLayout(
+  editor: Editor,
+  geometry: PageGeometry,
+  server: DocumentPageLayout,
+  options: BuildPaginationOptions = {},
+): PaginationLayout {
+  const gapPx = Number.isFinite(server.gapPx)
+    ? server.gapPx
+    : (options.gapPx ?? DEFAULT_PAGE_GAP_PX);
+  const pageBreakName = options.pageBreakNodeName ?? PAGE_BREAK_NODE;
+  const metrics = measureBlocks(editor, options.previousBreaks ?? []);
+  const contentMetrics = metrics.filter(
+    (metric) => metric.node.type.name !== pageBreakName,
+  );
+
+  // Los huecos anteriores ya están descontados en `metric.top`; los nuevos se
+  // acumulan igual que en el motor local para que la medida sea estable.
+  let spacerOffset = 0;
+  const breaks: PageBreakLayout[] = [];
+
+  server.pageBlocks.forEach((blocks, page) => {
+    if (page === 0) return;
+    const firstIndex = blocks[0];
+    if (firstIndex === undefined) return;
+
+    const metric = contentMetrics[firstIndex];
+    if (!metric) return;
+
+    const pageTop = server.pageTopsPx[page] ?? 0;
+    const height = Math.max(0, pageTop - metric.top - spacerOffset);
+    spacerOffset += height;
+    breaks.push({ pos: metric.pos, page, height });
+  });
+
+  const pages: PageSlice[] = server.pageHeightsPx.map((height, index) => ({
+    index,
+    topPx: server.pageTopsPx[index] ?? 0,
+    heightPx: height,
+    // El servidor no entrega el alto usado por página; una hoja solo crece
+    // cuando un bloque indivisible no cabe, así que eso basta para avisar.
+    usedPx: 0,
+    overflow: height > geometry.pageHeightPx + 1,
+  }));
+
+  const lastPage = pages[pages.length - 1];
+  const contentHeightPx = metrics.reduce(
+    (max, metric) => Math.max(max, metric.bottom),
+    0,
+  );
+
+  return {
+    geometry,
+    pages,
+    breaks,
+    totalHeightPx:
+      server.totalHeightPx > 0
+        ? server.totalHeightPx
+        : lastPage
+          ? lastPage.topPx + lastPage.heightPx
+          : geometry.pageHeightPx,
     contentHeightPx,
     capacityPx: geometry.capacityPx,
     gapPx,

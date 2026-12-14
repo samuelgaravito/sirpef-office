@@ -161,6 +161,10 @@ async function assertNoPendingSend(documentId: string): Promise<void> {
  * Un envío pendiente bloquea la edición del remitente. Solo el responsable
  * asignado puede corregir el documento antes de firmarlo; ningún otro
  * administrador hereda ese permiso.
+ *
+ * La corrección del aprobador **no** modifica la versión enviada del mensaje:
+ * esa foto queda inmutable para que la bandeja pueda ofrecer «Restaurar versión
+ * enviada». La app firma la versión actual, que valida el desafío de firma.
  */
 async function assertNoPendingEdit(
   user: { sub: string; role: string },
