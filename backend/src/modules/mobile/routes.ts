@@ -47,6 +47,7 @@ import { canonicalContentHash } from '../../lib/signature.js';
 import { sha256Hex } from '../../lib/stable-json.js';
 import { approveAndSeal } from './approve-and-seal.js';
 import { publishInboxEvent, publishRealtimeEvent } from '../realtime/events.js';
+import { closeClientsForDevice } from '../realtime/hub.js';
 import {
   createSignatureChallenge,
   findActiveDevice,
@@ -928,6 +929,8 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
           isNull(refreshTokens.revokedAt),
         ),
       );
+
+    closeClientsForDevice(device.userId, device.deviceId);
 
     await publishRealtimeEvent({
       type: 'mobile.device.revoked',

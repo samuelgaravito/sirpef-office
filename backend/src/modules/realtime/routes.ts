@@ -34,8 +34,14 @@ function extractToken(request: FastifyRequest): string | undefined {
   return cookie || undefined;
 }
 
-/** Valida la sesión del handshake y devuelve el identificador del usuario. */
-async function authenticateSocket(request: FastifyRequest): Promise<string | null> {
+interface SocketIdentity {
+  userId: string;
+  sessionId: string | null;
+  deviceId: string | null;
+}
+
+/** Valida la sesión del handshake y devuelve la identidad del socket. */
+async function authenticateSocket(request: FastifyRequest): Promise<SocketIdentity | null> {
   const token = extractToken(request);
   if (!token) return null;
 
@@ -51,7 +57,9 @@ async function authenticateSocket(request: FastifyRequest): Promise<string | nul
     .limit(1);
   if (!row?.isActive) return null;
 
-  if (!payload.sid) return payload.sub;
+  if (!payload.sid) {
+    return { userId: payload.sub, sessionId: null, deviceId: null };
+  }
 
   const session = await findActiveSession(payload.sid);
   if (!session) return null;
@@ -61,21 +69,23 @@ async function authenticateSocket(request: FastifyRequest): Promise<string | nul
     return null;
   }
 
-  if (normalizeClientKind(session.clientKind) === 'firma' && session.deviceId) {
+  const kind = normalizeClientKind(session.clientKind);
+  const deviceId = kind === 'firma' ? (session.deviceId ?? null) : null;
+  if (kind === 'firma' && deviceId) {
     const [device] = await db
       .select({ status: mobileDevices.status })
       .from(mobileDevices)
       .where(
         and(
           eq(mobileDevices.userId, payload.sub),
-          eq(mobileDevices.deviceId, session.deviceId),
+          eq(mobileDevices.deviceId, deviceId),
         ),
       )
       .limit(1);
     if (device && device.status !== 'active') return null;
   }
 
-  return payload.sub;
+  return { userId: payload.sub, sessionId: payload.sid, deviceId };
 }
 
 /**
@@ -116,13 +126,17 @@ export async function realtimeRoutes(app: FastifyInstance): Promise<void> {
       return;
     }
 
-    const userId = await authenticateSocket(request);
-    if (!userId) {
+    const identity = await authenticateSocket(request);
+    if (!identity) {
       socket.close(CLOSE_UNAUTHENTICATED, 'Sesión no autenticada');
       return;
     }
 
-    registerClient(userId, socket);
+    const userId = identity.userId;
+    registerClient(userId, socket, {
+      sessionId: identity.sessionId,
+      deviceId: identity.deviceId,
+    });
     socket.on('close', () => unregisterClient(userId, socket));
     socket.on('error', () => unregisterClient(userId, socket));
     // El canal es de una sola vía: el cliente solo lo usa para el latido.

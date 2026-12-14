@@ -16,6 +16,7 @@ import { eq } from 'drizzle-orm';
 import { buildApp } from '../src/app.js';
 import { db, sql } from '../src/db/index.js';
 import { refreshTokens, users } from '../src/db/schema.js';
+import { hashPassword } from '../src/lib/password.js';
 import {
   createScriptMobileSession,
   createScriptWebSession,
@@ -239,6 +240,46 @@ async function main(): Promise<void> {
     assert(
       badImage.status === 400,
       'No se guarda contenido con imágenes de URL externa',
+    );
+
+    /* 4c. El login local bloquea la cuenta tras varios fallos seguidos. */
+    const [localUser] = await db
+      .insert(users)
+      .values({
+        email: `smoke-security-login-${suffix}@example.test`,
+        name: 'Usuario de bloqueo',
+        role: 'member',
+        isActive: true,
+        passwordHash: await hashPassword('ClaveSegura1'),
+      })
+      .returning();
+    if (!localUser) throw new Error('No se pudo crear el usuario local');
+    let lockedStatus = 0;
+    for (let i = 0; i < 5; i += 1) {
+      const failed = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { 'content-type': 'application/json' },
+        payload: JSON.stringify({
+          email: localUser.email,
+          password: 'Incorrecta1',
+        }),
+      });
+      lockedStatus = failed.statusCode;
+    }
+    assert(lockedStatus === 429, 'El login local bloquea la cuenta tras 5 fallos');
+    const stillLocked = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({
+        email: localUser.email,
+        password: 'ClaveSegura1',
+      }),
+    });
+    assert(
+      stillLocked.statusCode === 429,
+      'La cuenta bloqueada no permite entrar ni con la contraseña correcta',
     );
 
     /* 5. Las sesiones legítimas siguen funcionando y las revocadas mueren. */

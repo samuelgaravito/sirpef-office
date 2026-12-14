@@ -398,7 +398,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /** Prueba la conexión con el proveedor configurado. */
-  app.post('/ai/test', async (request) => {
+  app.post('/ai/test', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     await requireAdmin(request);
     const config = await loadConfig();
     const result = await testConnection(config);
@@ -409,7 +409,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * Elige la plantilla que mejor sirve de molde para un encargo escrito en
    * lenguaje natural. No crea nada: la interfaz navega al editor con ella.
    */
-  app.post('/ai/choose-template', async (request) => {
+  app.post('/ai/choose-template', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const body = chooseTemplateSchema.parse(request.body ?? {});
 
@@ -462,7 +462,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * el servidor con la visibilidad del usuario. Cada turno queda guardado en
    * una conversación (se crea sola si el cliente no manda `conversationId`).
    */
-  app.post('/ai/ask', async (request) => {
+  app.post('/ai/ask', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const body = askRequestSchema.parse(request.body ?? {});
     const config = await loadConfig({ userId: user.sub });
@@ -502,7 +502,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * Lo usan los informes guardados y cualquier vista que quiera repetir una
    * consulta con los permisos actuales.
    */
-  app.post('/ai/run', async (request) => {
+  app.post('/ai/run', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const body = z.object({ plan: askPlanSchema }).parse(request.body ?? {});
     const templates = await loadAskTemplates(user.sub);
@@ -516,7 +516,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * «mejora la selección», etc. No guarda nada: el cliente aplica el
    * fragmento y el autoguardado sigue su curso normal.
    */
-  app.post('/ai/inline', async (request) => {
+  app.post('/ai/inline', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const body = inlineSchema.parse(request.body ?? {});
     const config = await loadConfig({ userId: user.sub });
@@ -562,7 +562,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * Rellena las variables vacías del documento con el proveedor configurado.
    * No modifica el cuerpo: solo los datos, de modo que el formato se conserva.
    */
-  app.post('/documents/:id/ai/generate', async (request) => {
+  app.post('/documents/:id/ai/generate', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = generateSchema.parse(request.body ?? {});
@@ -616,7 +616,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * Asistente de redacción para un documento nuevo: recibe el historial de la
    * conversación y devuelve una propuesta completa sin guardar nada.
    */
-  app.post('/templates/:templateId/ai/draft', async (request) => {
+  app.post('/templates/:templateId/ai/draft', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const { templateId } = z.object({ templateId: z.uuid() }).parse(request.params);
     const body = draftSchema.parse(request.body);
@@ -631,7 +631,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * Igual que la anterior, pero cuenta el avance mientras el modelo escribe
    * (NDJSON). Es la que usa el asistente en pantalla.
    */
-  app.post('/templates/:templateId/ai/draft/stream', async (request, reply) => {
+  app.post('/templates/:templateId/ai/draft/stream', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
     const user = await authenticate(request);
     const { templateId } = z.object({ templateId: z.uuid() }).parse(request.params);
     const body = draftSchema.parse(request.body);
@@ -648,7 +648,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * Deduce un perfil de estilo a partir de documentos aprobados. No guarda:
    * el editor de plantillas lo revisa y lo guarda con el PATCH normal.
    */
-  app.post('/templates/:id/ai/style', async (request) => {
+  app.post('/templates/:id/ai/style', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
 
@@ -682,7 +682,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
    * base: el cliente aplica la propuesta y el guardado sigue su curso normal
    * (con versionado optimista).
    */
-  app.post('/documents/:id/ai/draft', async (request) => {
+  app.post('/documents/:id/ai/draft', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
     const user = await authenticate(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = documentDraftSchema.parse(request.body);
@@ -694,7 +694,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /** Igual que la anterior, con el avance en NDJSON. */
-  app.post('/documents/:id/ai/draft/stream', async (request, reply) => {
+  app.post('/documents/:id/ai/draft/stream', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
     const user = await authenticate(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = documentDraftSchema.parse(request.body);

@@ -19,6 +19,7 @@ import { buildApp } from '../src/app.js';
 import { db, sql } from '../src/db/index.js';
 import { documents, officeSigners, offices, refreshTokens, users } from '../src/db/schema.js';
 import { createScriptWebSession } from './_session-helpers.js';
+import { revokeSession } from '../src/lib/session.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
 import { publishInboxEvent } from '../src/modules/realtime/events.js';
 import { startRealtimeListener, stopRealtimeListener } from '../src/modules/realtime/hub.js';
@@ -166,6 +167,14 @@ async function main(): Promise<void> {
 
     const adminSocket = await open(await tokenFor(admin));
     await nextMessage(adminSocket.socket);
+
+    /* 2b. Revocar la sesión cierra el socket que ya estaba abierto. */
+    const liveSession = await createScriptWebSession(member);
+    const liveSocket = await open(liveSession.token);
+    await nextMessage(liveSocket.socket);
+    await revokeSession(liveSession.sessionId);
+    const liveCode = await liveSocket.closed;
+    assert(liveCode === 4401, 'Revocar la sesión cierra el WebSocket abierto con 4401');
 
     /* 3. Un evento solo llega a su destinatario. */
     const forMember = nextMessage(memberSocket.socket);

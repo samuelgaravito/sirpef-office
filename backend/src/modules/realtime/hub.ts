@@ -19,6 +19,10 @@ interface Client {
   socket: WebSocket;
   /** ¿Contestó al último ping? Si no, la conexión se corta. */
   alive: boolean;
+  /** Sesión de la que salió el token; permite cerrar el socket al revocarla. */
+  sessionId: string | null;
+  /** Dispositivo Firma asociado (si aplica). */
+  deviceId: string | null;
 }
 
 /** Conexiones agrupadas por usuario: un usuario puede abrir varias pestañas. */
@@ -39,8 +43,17 @@ let retryTimer: NodeJS.Timeout | null = null;
 let listener: ReturnType<typeof sql.listen> | null = null;
 
 /** Registra una conexión y la devuelve ya suscrita. */
-export function registerClient(userId: string, socket: WebSocket): void {
-  const client: Client = { socket, alive: true };
+export function registerClient(
+  userId: string,
+  socket: WebSocket,
+  metadata: { sessionId?: string | null; deviceId?: string | null } = {},
+): void {
+  const client: Client = {
+    socket,
+    alive: true,
+    sessionId: metadata.sessionId ?? null,
+    deviceId: metadata.deviceId ?? null,
+  };
   const set = byUser.get(userId) ?? new Set<Client>();
   set.add(client);
   byUser.set(userId, set);
@@ -49,6 +62,39 @@ export function registerClient(userId: string, socket: WebSocket): void {
   socket.on('pong', () => {
     client.alive = true;
   });
+}
+
+/** Cierra las conexiones de una sesión revocada (logout, sesión única, etc.). */
+export function closeClientsForSession(sessionId: string, reason = 'Sesión revocada'): void {
+  if (!sessionId) return;
+  for (const client of bySocket.values()) {
+    if (client.sessionId !== sessionId) continue;
+    try {
+      client.socket.close(4401, reason);
+    } catch {
+      client.socket.terminate();
+    }
+  }
+}
+
+/** Cierra las conexiones de la app Firma de un dispositivo revocado. */
+export function closeClientsForDevice(
+  userId: string,
+  deviceId: string,
+  reason = 'Teléfono desvinculado',
+): void {
+  for (const client of bySocket.values()) {
+    if (client.deviceId !== deviceId) continue;
+    // El socket solo guarda el usuario en byUser; se filtra por el map global
+    // y el userId se comprueba a través de la entrada de byUser.
+    const ownerSet = byUser.get(userId);
+    if (!ownerSet?.has(client)) continue;
+    try {
+      client.socket.close(4401, reason);
+    } catch {
+      client.socket.terminate();
+    }
+  }
 }
 
 /** Olvida una conexión (se cerró o falló). */

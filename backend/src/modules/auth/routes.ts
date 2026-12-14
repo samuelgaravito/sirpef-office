@@ -54,6 +54,11 @@ import {
 } from '../../lib/jwt.js';
 import { toPublicUser } from '../../lib/mappers.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
+import {
+  assertLoginAllowed,
+  clearLoginFailures,
+  recordLoginFailure,
+} from '../../lib/login-throttle.js';
 import { recoveryCodeHashes } from '../../lib/recovery-words.js';
 import { verifyDeviceAssertion } from '../../lib/signature.js';
 import { pairToken, verifyUserTotp } from '../token/service.js';
@@ -70,10 +75,17 @@ import {
   normalizeHumanCode,
 } from '../../lib/totp.js';
 
+const localPasswordSchema = z
+  .string()
+  .min(10, 'La contraseña debe tener al menos 10 caracteres')
+  .max(200)
+  .regex(/[A-Za-z]/, 'La contraseña debe incluir al menos una letra')
+  .regex(/\d/, 'La contraseña debe incluir al menos un número');
+
 const registerSchema = z.object({
   email: z.email({ message: 'Correo inválido' }).max(200).transform((v) => v.trim().toLowerCase()),
   name: z.string().trim().min(2, 'El nombre es muy corto').max(120),
-  password: z.string().min(8, 'La contraseña debe tener al menos 8 caracteres').max(200),
+  password: localPasswordSchema,
 });
 
 const loginSchema = z.object({
@@ -152,7 +164,7 @@ const updateMeSchema = z
     name: z.string().trim().min(2).max(120).optional(),
     avatarUrl: z.string().max(2_000_000).nullable().optional(),
     currentPassword: z.string().optional(),
-    newPassword: z.string().min(8).max(200).optional(),
+    newPassword: localPasswordSchema.optional(),
   })
   .refine((v) => !v.newPassword || !!v.currentPassword, {
     message: 'Debes indicar la contraseña actual',
@@ -404,6 +416,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const body = loginSchema.parse(request.body);
+    const throttleKey = `web:${body.email}`;
+    assertLoginAllowed(throttleKey);
 
     const [user] = await db
       .select()
@@ -412,7 +426,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       .limit(1);
 
     // Mismo error para correo inexistente y contraseña incorrecta (evita enumeración)
-    if (!user) throw unauthorized('Correo o contraseña incorrectos');
+    if (!user) {
+      recordLoginFailure(throttleKey);
+      throw unauthorized('Correo o contraseña incorrectos');
+    }
     if (!user.isActive) throw unauthorized('Cuenta deshabilitada');
 
     // En modo híbrido solo sobrevive el acceso local de emergencia.
@@ -423,8 +440,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     if (!user.passwordHash) throw unauthorized('Correo o contraseña incorrectos');
 
     const valid = await verifyPassword(body.password, user.passwordHash);
-    if (!valid) throw unauthorized('Correo o contraseña incorrectos');
+    if (!valid) {
+      recordLoginFailure(throttleKey);
+      throw unauthorized('Correo o contraseña incorrectos');
+    }
 
+    clearLoginFailures(throttleKey);
     const response = await startWebSession(request, reply, user);
     return response;
   });
@@ -508,13 +529,18 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const body = mobileLocalSchema.parse(request.body);
+      const throttleKey = `mobile-local:${body.email}`;
+      assertLoginAllowed(throttleKey);
       const [user] = await db
         .select()
         .from(users)
         .where(sql`lower(${users.email}) = ${body.email}`)
         .limit(1);
 
-      if (!user) throw unauthorized('Correo o contraseña incorrectos');
+      if (!user) {
+        recordLoginFailure(throttleKey);
+        throw unauthorized('Correo o contraseña incorrectos');
+      }
       if (!user.isActive) throw unauthorized('Cuenta deshabilitada');
       if (env.AUTH_MODE === 'hybrid' && user.authProvider !== 'local') {
         throw unauthorized('Tu cuenta se administra en SVA; entra desde el portal SVA');
@@ -522,8 +548,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       if (!user.passwordHash) throw unauthorized('Correo o contraseña incorrectos');
 
       const valid = await verifyPassword(body.password, user.passwordHash);
-      if (!valid) throw unauthorized('Correo o contraseña incorrectos');
+      if (!valid) {
+        recordLoginFailure(throttleKey);
+        throw unauthorized('Correo o contraseña incorrectos');
+      }
 
+      clearLoginFailures(throttleKey);
       const kind = mobileClientKind(request);
       await revokeOtherSessions({ userId: user.id, kind });
       return await issueMobileSession(request, user, {

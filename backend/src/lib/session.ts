@@ -6,6 +6,9 @@ import type { FastifyRequest } from 'fastify';
 import { db } from '../db/index.js';
 import { refreshTokens } from '../db/schema.js';
 import { env } from '../env.js';
+import {
+  closeClientsForSession,
+} from '../modules/realtime/hub.js';
 import { AppError } from './errors.js';
 
 type RefreshTokenRow = typeof refreshTokens.$inferSelect;
@@ -145,6 +148,7 @@ export async function revokeSession(sessionId: string): Promise<void> {
         isNull(refreshTokens.revokedAt),
       ),
     );
+  closeClientsForSession(sessionId);
 }
 
 /**
@@ -173,8 +177,17 @@ export async function revokeOtherSessions(input: {
     filters.push(ne(refreshTokens.sessionId, input.keepSessionId));
   }
 
+  const affected = await db
+    .select({ sessionId: refreshTokens.sessionId })
+    .from(refreshTokens)
+    .where(and(...filters));
+
   await db
     .update(refreshTokens)
     .set({ revokedAt: new Date() })
     .where(and(...filters));
+
+  for (const row of affected) {
+    if (row.sessionId) closeClientsForSession(row.sessionId);
+  }
 }
