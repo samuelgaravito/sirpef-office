@@ -3,7 +3,13 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:c
 import { and, eq } from 'drizzle-orm';
 
 import { db } from '../src/db/index.js';
-import { mobileDevices, refreshTokens, users } from '../src/db/schema.js';
+import {
+  documentExportUnlocks,
+  documentSignatures,
+  mobileDevices,
+  refreshTokens,
+  users,
+} from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
 import type { ClientKind } from '../src/lib/session.js';
 
@@ -113,4 +119,48 @@ export async function createScriptMobileSession(
 export async function cleanupScriptSession(sessionId: string | null | undefined): Promise<void> {
   if (!sessionId) return;
   await db.delete(refreshTokens).where(eq(refreshTokens.sessionId, sessionId));
+}
+
+/**
+ * Concede un desbloqueo de exportación ya escaneado para una sesión web de
+ * prueba. Se consume con la siguiente descarga.
+ */
+/**
+ * Marca un documento temporal como firmado/sellado para smokes que no prueban
+ * el flujo criptográfico de firma pero sí la exportación protegida.
+ */
+export async function createScriptSealedSignature(input: {
+  documentId: string;
+  userId: string;
+  messageId?: string | null;
+}): Promise<void> {
+  await db.insert(documentSignatures).values({
+    documentId: input.documentId,
+    messageId: input.messageId ?? null,
+    userId: input.userId,
+    method: 'drawn',
+    signaturePng: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l7yqAAAAAElFTkSuQmCC',
+    strokes: [],
+    contentSha256: '1'.repeat(64),
+    signatureSha256: '2'.repeat(64),
+    status: 'sealed',
+  });
+}
+
+export async function createScriptExportGrant(input: {
+  userId: string;
+  documentId: string;
+  sessionId: string;
+}): Promise<void> {
+  const now = new Date();
+  await db.insert(documentExportUnlocks).values({
+    tokenHash: tokenHash(),
+    documentId: input.documentId,
+    userId: input.userId,
+    sessionId: input.sessionId,
+    requestedAt: now,
+    expiresAt: new Date(now.getTime() + 60_000),
+    unlockedAt: now,
+    grantExpiresAt: new Date(now.getTime() + 60_000),
+  });
 }

@@ -12,7 +12,11 @@ import {
   offices,
   users,
 } from '../src/db/schema.js';
-import { createScriptMobileSession } from './_session-helpers.js';
+import {
+  createScriptExportGrant,
+  createScriptMobileSession,
+  createScriptSealedSignature,
+} from './_session-helpers.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
 import { totpCredentials } from '../src/db/schema.js';
 import {
@@ -180,7 +184,8 @@ async function main(): Promise<void> {
   });
 
   const temporaryUserIds = [member.id, otherAdmin.id, approverAdmin.id, recipient.id];
-  const adminToken = await tokenFor(approverAdmin);
+  const adminSession = await createScriptMobileSession(approverAdmin, { kind: 'firma' });
+  const adminToken = adminSession.token;
   const memberToken = await tokenFor(member);
   const otherAdminToken = await tokenFor(otherAdmin);
   const recipientToken = await tokenFor(recipient);
@@ -236,6 +241,11 @@ async function main(): Promise<void> {
       recipientIds: [recipient.id],
     });
     assert(approved.message.status === 'sent', 'El jefe aprueba el memo');
+    await createScriptSealedSignature({
+      documentId,
+      userId: approverAdmin.id,
+      messageId: submitted.body.id,
+    });
 
     const sealed = await call<{ document: { status: string; docNumber: string | null; lockedAt: string | null } }>(
       `/documents/${documentId}`,
@@ -349,6 +359,11 @@ async function main(): Promise<void> {
       'La vista previa lleva la marca de agua «ANULADO»',
     );
 
+    await createScriptExportGrant({
+      userId: approverAdmin.id,
+      documentId,
+      sessionId: adminSession.sessionId,
+    });
     const fullHtml = await call<string>(`/documents/${documentId}/export/html`, adminToken);
     assert(fullHtml.status === 200, 'El aprobador exporta el memo anulado');
     assert(
@@ -358,9 +373,19 @@ async function main(): Promise<void> {
       'El HTML exportado lleva la marca de agua',
     );
 
+    await createScriptExportGrant({
+      userId: approverAdmin.id,
+      documentId,
+      sessionId: adminSession.sessionId,
+    });
     const pdf = await call(`/documents/${documentId}/export/pdf`, adminToken);
     assert(pdf.status === 200, 'El PDF del memo anulado se genera');
 
+    await createScriptExportGrant({
+      userId: approverAdmin.id,
+      documentId,
+      sessionId: adminSession.sessionId,
+    });
     const docx = await callBuffer(`/documents/${documentId}/export/docx`, adminToken);
     assert(docx.status === 200, 'El DOCX del memo anulado se genera');
     const docxHeader = readZipEntry(docx.buffer, 'word/header1.xml');

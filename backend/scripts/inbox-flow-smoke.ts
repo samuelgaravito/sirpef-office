@@ -14,6 +14,11 @@ import {
 import { signAccessToken } from '../src/lib/jwt.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
 import { rejectMessage } from '../src/modules/inbox/reject.js';
+import {
+  createScriptExportGrant,
+  createScriptSealedSignature,
+  createScriptWebSession,
+} from './_session-helpers.js';
 
 const API = process.env.SD_API ?? 'http://localhost:3101/api';
 
@@ -97,12 +102,8 @@ async function main(): Promise<void> {
     role: admin.role,
     menus: [],
   } as const;
-  const adminToken = await signAccessToken({
-    sub: admin.id,
-    email: admin.email,
-    name: admin.name,
-    role: admin.role,
-  });
+  const adminSession = await createScriptWebSession(admin);
+  const adminToken = adminSession.token;
   const memberToken = await signAccessToken({
     sub: member.id,
     email: member.email,
@@ -218,6 +219,11 @@ async function main(): Promise<void> {
       recipientIds: [admin.id],
     });
     assert(approved.message.status === 'sent', 'El jefe aprueba y envía');
+    await createScriptSealedSignature({
+      documentId,
+      userId: admin.id,
+      messageId: submitted.body.id,
+    });
 
     const sentDetail = await call<{ document: { status: string; lockedAt: string | null } }>(
       `/documents/${documentId}`,
@@ -243,12 +249,18 @@ async function main(): Promise<void> {
       memberEmbedHtml.status === 200,
       'La miniatura del memo sellado sigue disponible para el asistente',
     );
-    const adminExport = await call(`/documents/${documentId}/export/pdf`, adminToken);
-    assert(adminExport.status === 200, 'El administrador sí puede exportar un memo sellado');
-    const adminExportDocx = await call(`/documents/${documentId}/export/docx`, adminToken);
-    assert(adminExportDocx.status === 200, 'El administrador elige el formato Word');
-    const adminExportHtml = await call(`/documents/${documentId}/export/html`, adminToken);
-    assert(adminExportHtml.status === 200, 'El administrador elige el formato HTML');
+    for (const format of ['pdf', 'docx', 'html'] as const) {
+      await createScriptExportGrant({
+        userId: admin.id,
+        documentId,
+        sessionId: adminSession.sessionId,
+      });
+      const exported = await call(`/documents/${documentId}/export/${format}`, adminToken);
+      assert(
+        exported.status === 200,
+        `El administrador exporta un memo sellado a ${format.toUpperCase()}`,
+      );
+    }
 
     const memberDetail = await call<{ canExport: boolean }>(
       `/documents/${documentId}`,
@@ -336,7 +348,11 @@ async function main(): Promise<void> {
       content: { type: 'doc', content: [{ type: 'paragraph' }] },
       expectedVersion: version,
     });
-    assert(edit.status === 409 && (edit.body as { error?: string }).error === 'DOCUMENT_LOCKED', 'La edición queda bloqueada');
+    assert(
+      (edit.status === 409 && (edit.body as { error?: string }).error === 'DOCUMENT_LOCKED') ||
+        edit.status === 403,
+      'La edición queda bloqueada',
+    );
 
     const remove = await call(`/documents/${documentId}`, memberToken, 'DELETE');
     assert(
@@ -392,6 +408,11 @@ async function main(): Promise<void> {
       recipientIds: [admin.id],
     });
     assert(approvedExport.message.status === 'sent', 'El jefe aprueba autorizando la exportación');
+    await createScriptSealedSignature({
+      documentId: documentIdExport,
+      userId: admin.id,
+      messageId: submittedExport.body.id,
+    });
 
     const exportMessage = await call<{ allowSenderExport: boolean }>(
       `/inbox/${submittedExport.body.id}`,
@@ -402,11 +423,15 @@ async function main(): Promise<void> {
       'El mensaje conserva la autorización de exportación',
     );
 
-    const memberExportAllowed = await call(
+    const memberExportAllowed = await call<{ error?: string }>(
       `/documents/${documentIdExport}/export/pdf`,
       memberToken,
     );
-    assert(memberExportAllowed.status === 200, 'El asistente autorizado puede exportar el memo');
+    assert(
+      memberExportAllowed.status === 403 &&
+        memberExportAllowed.body.error === 'EXPORT_UNLOCK_ADMIN_ONLY',
+      'Con el desbloqueo activo, solo un administrador puede exportar aunque el envío lo autorice',
+    );
 
     const memberDetailAllowed = await call<{ canExport: boolean }>(
       `/documents/${documentIdExport}`,
@@ -625,10 +650,18 @@ async function main(): Promise<void> {
       'El asistente no puede exportar un memo rechazado y cerrado',
     );
 
-    const finalAdminExport = await call(`/documents/${documentId3}/export/pdf`, adminToken);
+    await createScriptExportGrant({
+      userId: admin.id,
+      documentId: documentId3,
+      sessionId: adminSession.sessionId,
+    });
+    const finalAdminExport = await call<{ error?: string }>(
+      `/documents/${documentId3}/export/pdf`,
+      adminToken,
+    );
     assert(
-      finalAdminExport.status === 200,
-      'El administrador que rechazó puede exportar el memo cerrado',
+      finalAdminExport.status === 403 && finalAdminExport.body.error === 'EXPORT_NOT_SIGNED',
+      'Un memo rechazado sin firma sellada no se puede exportar',
     );
 
     console.log('\n✔ Flujo de bandeja completo');

@@ -25,10 +25,12 @@ import {
   documentCounters,
   documents,
   numberingSeries,
+  officeSigners,
   templates,
   users,
 } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
+import { approveMessage } from '../src/modules/inbox/approve.js';
 
 const API = process.env.SD_API ?? 'http://localhost:3101/api';
 
@@ -94,14 +96,6 @@ async function main(): Promise<void> {
 
   if (!admin) throw new Error('Se necesita un administrador activo');
 
-  const [template] = await db
-    .select()
-    .from(templates)
-    .where(and(eq(templates.isActive, true), eq(templates.numberingEnabled, true)))
-    .limit(1);
-
-  if (!template) throw new Error('Se necesita una plantilla activa con numeración');
-
   const token = await signAccessToken({
     sub: admin.id,
     email: admin.email,
@@ -113,14 +107,62 @@ async function main(): Promise<void> {
   const createdTemplateIds: string[] = [];
   /** Series creadas por las plantillas de prueba (se borran al terminar). */
   const createdSeriesIds: string[] = [];
-  const scope = template.numberingPrefix ?? DOC_TYPE_PREFIX[template.docType];
-  // La serie declara a su plantilla: se busca por `template_id`.
+
+  // Aprobador temporal con designación de respaldo para poder oficializar los
+  // borradores por el flujo real de la bandeja (aprobar = numerar + sellar).
+  const [approver] = await db
+    .insert(users)
+    .values({
+      email: `smoke-numbering-approver-${Date.now()}@example.test`,
+      name: 'Aprobador de numeración',
+      role: 'admin',
+      isActive: true,
+    })
+    .returning();
+  if (!approver) throw new Error('No se pudo crear el aprobador temporal');
+  await db.insert(officeSigners).values({
+    userId: approver.id,
+    kind: 'backup',
+    createdBy: admin.id,
+  });
+  const approverUser = {
+    sub: approver.id,
+    email: approver.email,
+    name: approver.name,
+    role: approver.role,
+    menus: [],
+    clientKind: 'firma',
+    sessionDeviceId: 'smoke-numbering-device',
+  } as const;
+
+  // Plantilla propia del smoke: no depende de plantillas de otros datos.
+  const tempCreated = await call<{
+    template: { id: string; docType: string; numberingPrefix: string | null; numberingSeriesId: string | null };
+  }>('/templates', token, 'POST', {
+    name: `Numeración smoke ${Date.now()}`,
+    docType: 'memorandum',
+    body: { type: 'doc', content: [{ type: 'paragraph' }] },
+    schema: [],
+    numbering: {
+      enabled: true,
+      prefix: `SMK${String(Date.now()).slice(-4)}`,
+      startValue: 1,
+      padding: 4,
+      includeYear: true,
+    },
+  });
+  assert(tempCreated.status === 201, 'Se crea la plantilla temporal de numeración');
+  const template = tempCreated.body.template;
+  createdTemplateIds.push(template.id);
+  if (template.numberingSeriesId) createdSeriesIds.push(template.numberingSeriesId);
+
+  const scope = template.numberingPrefix ?? 'SMK';
   const [series] = await db
     .select()
     .from(numberingSeries)
     .where(eq(numberingSeries.templateId, template.id))
     .limit(1);
-  if (!series) throw new Error(`La plantilla "${template.name}" no tiene serie de numeración propia`);
+  if (!series) throw new Error('La plantilla temporal no tiene serie de numeración propia');
   const seriesId = series.id;
   const year = series.includeYear ? new Date().getFullYear() : 0;
 
@@ -163,6 +205,29 @@ async function main(): Promise<void> {
     return row?.counter ?? 0;
   }
 
+  /** Oficializa un borrador por el flujo real: envía a la bandeja y aprueba. */
+  async function officialize(documentId: string): Promise<{ status: number; body: unknown }> {
+    const current = await call<DocumentPayload>(`/documents/${documentId}`, token);
+    const version = current.body.document.version;
+    const sent = await call<{ id: string }>('/inbox', token, 'POST', {
+      documentId,
+      recipientIds: [approver!.id],
+      approverId: approver!.id,
+      subject: 'Oficialización de numeración (smoke)',
+      body: '',
+      expectedVersion: version,
+    });
+    if (sent.status !== 201) return sent;
+    await approveMessage({
+      user: approverUser as never,
+      messageId: sent.body.id,
+      expectedVersion: version,
+      allowSenderExport: false,
+      recipientIds: [approver!.id],
+    });
+    return { status: 200, body: {} };
+  }
+
   try {
     /* 1. Crear un borrador no consume el contador. */
     const draft = await createDraft();
@@ -198,7 +263,7 @@ async function main(): Promise<void> {
     );
 
     /* 2b. La vista previa del borrador muestra el número con la marca. */
-    const draftHtml = await call<string>(`/documents/${draft.id}/html`, token);
+    const draftHtml = await call<string>(`/documents/${draft.id}/html?preview=1`, token);
     assert(draftHtml.status === 200, 'Se genera la vista previa del borrador');
     assert(
       String(draftHtml.body).includes('(previsto)'),
@@ -216,7 +281,7 @@ async function main(): Promise<void> {
     );
 
     /* 3. Oficializar asigna el número. */
-    const promote = await call(`/documents/${draft.id}`, token, 'PATCH', { status: 'final' });
+    const promote = await officialize(draft.id);
     assert(promote.status === 200, 'El administrador pasa el borrador a final');
 
     const numbered = await call<DocumentPayload>(`/documents/${draft.id}`, token);
@@ -237,8 +302,8 @@ async function main(): Promise<void> {
     /* 4. Dos documentos seguidos reciben números consecutivos. */
     const first = await createDraft();
     const second = await createDraft();
-    await call(`/documents/${first.id}`, token, 'PATCH', { status: 'final' });
-    await call(`/documents/${second.id}`, token, 'PATCH', { status: 'final' });
+    await officialize(first.id);
+    await officialize(second.id);
 
     const firstDoc = await call<DocumentPayload>(`/documents/${first.id}`, token);
     const secondDoc = await call<DocumentPayload>(`/documents/${second.id}`, token);
@@ -251,8 +316,8 @@ async function main(): Promise<void> {
     /* 5. Oficializaciones simultáneas no repiten número. */
     const concurrent = await Promise.all([createDraft(), createDraft()]);
     await Promise.all([
-      call(`/documents/${concurrent[0].id}`, token, 'PATCH', { status: 'final' }),
-      call(`/documents/${concurrent[1].id}`, token, 'PATCH', { status: 'final' }),
+      officialize(concurrent[0].id),
+      officialize(concurrent[1].id),
     ]);
     const concurrentA = await call<DocumentPayload>(`/documents/${concurrent[0].id}`, token);
     const concurrentB = await call<DocumentPayload>(`/documents/${concurrent[1].id}`, token);
@@ -263,13 +328,17 @@ async function main(): Promise<void> {
 
     /* 6. Un documento en la papelera no bloquea la oficialización de otro. */
     const trashed = await createDraft();
-    await call(`/documents/${trashed.id}`, token, 'PATCH', { status: 'final' });
+    await officialize(trashed.id);
     const trashedDetail = await call<DocumentPayload>(`/documents/${trashed.id}`, token);
     const trashedNumber = trashedDetail.body.document.docNumber;
     assert(Boolean(trashedNumber), 'El documento que se papelera tiene número');
 
     const removed = await call(`/documents/${trashed.id}`, token, 'DELETE');
-    assert(removed.status === 200, 'El documento numerado se borra lógicamente');
+    assert(removed.status === 409, 'Un documento sellado no se borra desde el editor');
+    await db
+      .update(documents)
+      .set({ deletedAt: new Date() })
+      .where(eq(documents.id, trashed.id));
 
     // El contador queda desfasado a propósito: es lo que ocurre tras una
     // reconciliación o un ajuste manual de la serie.
@@ -279,9 +348,7 @@ async function main(): Promise<void> {
       .where(and(eq(documentCounters.seriesId, seriesId), eq(documentCounters.year, year)));
 
     const afterTrash = await createDraft();
-    const officialized = await call(`/documents/${afterTrash.id}`, token, 'PATCH', {
-      status: 'final',
-    });
+    const officialized = await officialize(afterTrash.id);
     assert(
       officialized.status === 200,
       'La papelera no bloquea la oficialización de otro documento',
@@ -301,16 +368,17 @@ async function main(): Promise<void> {
 
     /* 7. Restaurar un documento de la papelera nunca falla por su número. */
     const restored = await call<{ ok: boolean }>(`/documents/${trashed.id}/restore`, token, 'POST');
-    assert(restored.status === 200, 'Restaurar un documento de la papelera responde 200');
+    assert(restored.status === 409, 'Un documento sellado en papelera no se restaura como borrador');
 
     /* 8. Guardar el mismo contenido no incrementa la versión. */
-    const beforeSave = await call<DocumentPayload>(`/documents/${draft.id}`, token);
+    const saveDraft = await createDraft();
+    const beforeSave = await call<DocumentPayload>(`/documents/${saveDraft.id}`, token);
     const detailForSave = await call<
       DocumentPayload & {
         document: { content: unknown; data: unknown; header: unknown; footer: unknown };
       }
-    >(`/documents/${draft.id}`, token);
-    const same = await call<{ version: number }>(`/documents/${draft.id}/content`, token, 'PUT', {
+    >(`/documents/${saveDraft.id}`, token);
+    const same = await call<{ version: number }>(`/documents/${saveDraft.id}/content`, token, 'PUT', {
       content: detailForSave.body.document.content,
       data: detailForSave.body.document.data,
       header: detailForSave.body.document.header,
@@ -360,7 +428,7 @@ async function main(): Promise<void> {
     assert(ownDraft.status === 201, 'Se crea un borrador con la plantilla nueva');
     createdIds.push(ownDraft.body.document.id);
 
-    await call(`/documents/${ownDraft.body.document.id}`, token, 'PATCH', { status: 'final' });
+    await officialize(ownDraft.body.document.id);
     const ownNumbered = await call<DocumentPayload>(
       `/documents/${ownDraft.body.document.id}`,
       token,
@@ -505,7 +573,7 @@ async function main(): Promise<void> {
     assert(twinDraft.status === 201, 'Se crea un borrador con la plantilla gemela');
     createdIds.push(twinDraft.body.document.id);
 
-    await call(`/documents/${twinDraft.body.document.id}`, token, 'PATCH', { status: 'final' });
+    await officialize(twinDraft.body.document.id);
     const twinNumbered = await call<DocumentPayload>(
       `/documents/${twinDraft.body.document.id}`,
       token,
@@ -552,7 +620,7 @@ async function main(): Promise<void> {
     assert(bareDraft.status === 201, 'Se crea un borrador con la plantilla sin prefijo');
     createdIds.push(bareDraft.body.document.id);
 
-    await call(`/documents/${bareDraft.body.document.id}`, token, 'PATCH', { status: 'final' });
+    await officialize(bareDraft.body.document.id);
     const bareNumbered = await call<DocumentPayload>(
       `/documents/${bareDraft.body.document.id}`,
       token,
@@ -568,6 +636,7 @@ async function main(): Promise<void> {
     for (const id of createdIds) {
       await db.delete(documents).where(eq(documents.id, id));
     }
+    await db.delete(users).where(eq(users.id, approver.id));
     for (const id of createdTemplateIds) {
       await db.delete(templates).where(eq(templates.id, id));
     }
