@@ -46,7 +46,9 @@ export async function buildApp(): Promise<FastifyInstance> {
         },
     // Los documentos con imágenes embebidas pueden pesar varios MB
     bodyLimit: 25 * 1024 * 1024,
-    trustProxy: true,
+    // Solo se confía en el proxy local/interno (Nginx), que además
+    // sobrescribe X-Forwarded-For con la IP real del cliente.
+    trustProxy: 'loopback, uniquelocal',
   });
 
   await app.register(cors, {

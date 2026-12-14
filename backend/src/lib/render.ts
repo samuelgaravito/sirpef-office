@@ -780,7 +780,11 @@ function sanitizeRendered(html: string): string {
     html
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/\son\w+="[^"]*"/gi, '')
-      .replace(/\son\w+='[^']*'/gi, ''),
+      .replace(/\son\w+='[^']*'/gi, '')
+      .replace(
+        /(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html):[^"']*\2/gi,
+        '$1=$2#$2',
+      ),
   );
 }
 

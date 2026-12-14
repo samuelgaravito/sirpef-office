@@ -1,11 +1,16 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { db } from '../../db/index.js';
-import { users } from '../../db/schema.js';
+import { mobileDevices, users } from '../../db/schema.js';
 import { corsOrigins } from '../../env.js';
 import { ACCESS_COOKIE } from '../../lib/auth-guard.js';
 import { verifyAccessToken } from '../../lib/jwt.js';
+import {
+  assertSessionUsable,
+  findActiveSession,
+  normalizeClientKind,
+} from '../../lib/session.js';
 import { registerClient, unregisterClient } from './hub.js';
 
 /**
@@ -17,18 +22,16 @@ const CLOSE_FORBIDDEN_ORIGIN = 4403;
 
 /**
  * El navegador no puede mandar cabeceras en el handshake de un WebSocket, así
- * que la sesión se toma de la cookie httpOnly que ya emite el login. El token
- * en la query es solo una alternativa para clientes que no manejen cookies.
+ * que la sesión se toma de la cookie httpOnly que ya emite el login. Las apps
+ * móviles mandan `Authorization: Bearer`. No se acepta el token por query
+ * para no dejarlo en los logs del proxy.
  */
 function extractToken(request: FastifyRequest): string | undefined {
   const header = request.headers.authorization;
   if (header?.startsWith('Bearer ')) return header.slice(7).trim();
 
   const cookie = request.cookies?.[ACCESS_COOKIE];
-  if (cookie) return cookie;
-
-  const query = request.query as { token?: unknown } | undefined;
-  return typeof query?.token === 'string' ? query.token : undefined;
+  return cookie || undefined;
 }
 
 /** Valida la sesión del handshake y devuelve el identificador del usuario. */
@@ -46,8 +49,33 @@ async function authenticateSocket(request: FastifyRequest): Promise<string | nul
     .from(users)
     .where(eq(users.id, payload.sub))
     .limit(1);
+  if (!row?.isActive) return null;
 
-  return row?.isActive ? payload.sub : null;
+  if (!payload.sid) return payload.sub;
+
+  const session = await findActiveSession(payload.sid);
+  if (!session) return null;
+  try {
+    assertSessionUsable(session);
+  } catch {
+    return null;
+  }
+
+  if (normalizeClientKind(session.clientKind) === 'firma' && session.deviceId) {
+    const [device] = await db
+      .select({ status: mobileDevices.status })
+      .from(mobileDevices)
+      .where(
+        and(
+          eq(mobileDevices.userId, payload.sub),
+          eq(mobileDevices.deviceId, session.deviceId),
+        ),
+      )
+      .limit(1);
+    if (device && device.status !== 'active') return null;
+  }
+
+  return payload.sub;
 }
 
 /**

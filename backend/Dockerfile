@@ -26,6 +26,9 @@ RUN npm ci
 # Código de la aplicación (sin node_modules, .env ni datos locales).
 COPY backend /app/backend
 
+RUN mkdir -p /data/exports /data/signatures \
+  && chown -R node:node /app /data
+
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3101 \
@@ -34,6 +37,7 @@ ENV NODE_ENV=production \
     SIGNATURE_DIR=/data/signatures
 
 EXPOSE 3101
+USER node
 
 # tini recoge las señales para que Fastify cierre ordenadamente.
 ENTRYPOINT ["/usr/bin/tini", "--"]

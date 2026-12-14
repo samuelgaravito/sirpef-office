@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
 import { db } from '../../db/index.js';
 import {
@@ -299,10 +299,42 @@ export async function pairToken(input: PairInput): Promise<{
       .limit(1);
 
     if (!row) {
+      // Un intento fallido cuenta contra el código activo del usuario aunque
+      // el hash presentado no coincida con ninguno.
+      const [active] = await db
+        .select({ id: totpPairingCodes.id })
+        .from(totpPairingCodes)
+        .where(
+          and(
+            eq(totpPairingCodes.userId, input.user.sub),
+            isNull(totpPairingCodes.usedAt),
+            gt(totpPairingCodes.expiresAt, new Date()),
+          ),
+        )
+        .orderBy(desc(totpPairingCodes.createdAt))
+        .limit(1);
+      if (active) {
+        const [updated] = await db
+          .update(totpPairingCodes)
+          .set({ attempts: sql`${totpPairingCodes.attempts} + 1` })
+          .where(eq(totpPairingCodes.id, active.id))
+          .returning({ attempts: totpPairingCodes.attempts });
+        if (updated && updated.attempts >= env.TOTP_MAX_ATTEMPTS) {
+          throw new AppError(
+            429,
+            'TOTP_LOCKED',
+            'Demasiados intentos con el código de vinculación. Genera uno nuevo desde la app Firma.',
+          );
+        }
+      }
       throw new AppError(403, 'TOTP_PAIRING_INVALID', 'El código de vinculación no es válido o expiró');
     }
     if (row.attempts >= env.TOTP_MAX_ATTEMPTS) {
-      throw new AppError(429, 'TOTP_LOCKED', 'Demasiados intentos. Genera un código nuevo.');
+      throw new AppError(
+        429,
+        'TOTP_LOCKED',
+        'Demasiados intentos con el código de vinculación. Genera uno nuevo desde la app Firma.',
+      );
     }
 
     await db

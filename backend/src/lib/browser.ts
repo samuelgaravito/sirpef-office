@@ -154,6 +154,17 @@ export async function withPage<T>(task: (page: Page) => Promise<T>): Promise<T> 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const browser = await getBrowser();
       const page = await browser.newPage();
+      // El HTML se construye con contenido del usuario: Chrome no debe salir
+      // a la red al renderizar (imágenes externas, fuentes remotas, etc.).
+      await page.setRequestInterception(true);
+      page.on('request', (request) => {
+        const url = request.url();
+        if (url.startsWith('data:') || url.startsWith('about:')) {
+          void request.continue().catch(() => undefined);
+        } else {
+          void request.abort('blockedbyclient').catch(() => undefined);
+        }
+      });
       try {
         return await task(page);
       } catch (error) {

@@ -6,28 +6,61 @@ export const docTypeSchema = z.enum(DOC_TYPES);
 
 /* ─────────────────────────── Contenido TipTap ─────────────────────────── */
 
+/**
+ * Solo se admiten imágenes incrustadas como data URL. El servidor renderiza
+ * documentos con Chrome: una URL externa permitiría que el servidor hiciera
+ * peticiones a direcciones arbitrarias (SSRF).
+ */
+const SAFE_IMAGE_DATA_URL =
+  /^data:image\/(?:png|jpe?g|webp|gif);base64,[a-z0-9+/=\s]+$/i;
+
+export function isSafeImageDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_IMAGE_DATA_URL.test(value.trim());
+}
+
 export const jsonContentSchema: z.ZodType<JSONContent> = z.lazy(() =>
-  z.object({
-    type: z.string().optional(),
-    attrs: z.record(z.string(), z.unknown()).optional(),
-    content: z.array(jsonContentSchema).optional(),
-    marks: z
-      .array(
-        z.object({
-          type: z.string(),
-          attrs: z.record(z.string(), z.unknown()).optional(),
-        }),
-      )
-      .optional(),
-    text: z.string().optional(),
-  }),
+  z
+    .object({
+      type: z.string().optional(),
+      attrs: z.record(z.string(), z.unknown()).optional(),
+      content: z.array(jsonContentSchema).optional(),
+      marks: z
+        .array(
+          z.object({
+            type: z.string(),
+            attrs: z.record(z.string(), z.unknown()).optional(),
+          }),
+        )
+        .optional(),
+      text: z.string().optional(),
+    })
+    .superRefine((node, ctx) => {
+      if (node.type !== 'image') return;
+      const src = node.attrs?.src;
+      if (src === undefined || src === null || src === '') return;
+      if (!isSafeImageDataUrl(src)) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Las imágenes del documento deben estar incrustadas (data:image/...); no se permiten direcciones externas.',
+          path: ['attrs', 'src'],
+        });
+      }
+    }),
 );
 
 /* ────────────────────────── Cabecera y pie ──────────────────────────── */
 
 export const bandImageSchema = z.object({
   id: z.string().min(1).max(120),
-  src: z.string().min(1).max(3_000_000),
+  src: z
+    .string()
+    .min(1)
+    .max(3_000_000)
+    .refine(isSafeImageDataUrl, {
+      message:
+        'Las imágenes de cabecera y pie deben estar incrustadas (data:image/...); no se permiten direcciones externas.',
+    }),
   xMm: z.number().min(0).max(1000),
   yMm: z.number().min(0).max(1000),
   widthMm: z.number().min(1).max(500),
@@ -140,7 +173,13 @@ export const designTokensSchema: z.ZodType<DesignTokens> = z.object({
   }),
   logo: z.object({
     enabled: z.boolean(),
-    dataUrl: z.string().max(2_000_000),
+    dataUrl: z
+      .string()
+      .max(2_000_000)
+      .refine((value) => value === '' || isSafeImageDataUrl(value), {
+        message:
+          'El logotipo debe estar incrustado (data:image/...); no se permiten direcciones externas.',
+      }),
     width: z.number().min(20).max(600),
     align: z.enum(['left', 'center', 'right']),
   }),

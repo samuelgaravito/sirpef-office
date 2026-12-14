@@ -34,7 +34,10 @@ const html = computed(() => {
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/\son\w+="[^"]*"/gi, '')
       .replace(/\son\w+='[^']*'/gi, '')
-      .replace(/href="javascript:[^"]*"/gi, 'href="#"')
+      .replace(
+        /(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html):[^"']*\2/gi,
+        '$1=$2#$2',
+      )
       .replace(/\{page\}/g, String(props.pageNumber))
       .replace(/\{total\}/g, String(props.pageCount)),
   );

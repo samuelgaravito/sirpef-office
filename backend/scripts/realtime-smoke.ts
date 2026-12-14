@@ -17,8 +17,8 @@ import { WebSocket } from 'ws';
 
 import { buildApp } from '../src/app.js';
 import { db, sql } from '../src/db/index.js';
-import { documents, officeSigners, offices, users } from '../src/db/schema.js';
-import { signAccessToken } from '../src/lib/jwt.js';
+import { documents, officeSigners, offices, refreshTokens, users } from '../src/db/schema.js';
+import { createScriptWebSession } from './_session-helpers.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
 import { publishInboxEvent } from '../src/modules/realtime/events.js';
 import { startRealtimeListener, stopRealtimeListener } from '../src/modules/realtime/hub.js';
@@ -92,13 +92,8 @@ async function main(): Promise<void> {
     createdBy: admin.id,
   });
 
-  const tokenFor = (user: typeof admin): Promise<string> =>
-    signAccessToken({
-      sub: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-    });
+  const tokenFor = async (user: typeof admin): Promise<string> =>
+    (await createScriptWebSession(user)).token;
 
   await app.listen({ port: 0, host: '127.0.0.1' });
   const address = app.server.address();
@@ -150,6 +145,16 @@ async function main(): Promise<void> {
     const anonymous = await open();
     const anonymousCode = await anonymous.closed;
     assert(anonymousCode === 4401, 'Una conexión sin sesión se cierra con 4401');
+
+    /* 1b. Una sesión revocada tampoco abre el canal. */
+    const revokedSession = await createScriptWebSession(member);
+    await db
+      .update(refreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(eq(refreshTokens.sessionId, revokedSession.sessionId));
+    const revokedSocket = await open(revokedSession.token);
+    const revokedCode = await revokedSocket.closed;
+    assert(revokedCode === 4401, 'Una sesión revocada no puede abrir el canal');
 
     /* 2. Con sesión, el servidor saluda. */
     const memberSocket = await open(await tokenFor(member));
