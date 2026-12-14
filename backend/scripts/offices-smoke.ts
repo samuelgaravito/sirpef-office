@@ -149,6 +149,7 @@ async function main(): Promise<void> {
 
   const app = await buildApp();
   const createdIds: string[] = [];
+  const extraUserIds: string[] = [];
   try {
     const created = await call<{ document: { id: string; version: number } }>(
       app,
@@ -318,6 +319,26 @@ async function main(): Promise<void> {
       'Otro admin no edita el pendiente',
     );
 
+    const approverOptions = await call<{
+      office: { id: string } | null;
+      signers: Array<{ id: string }>;
+      backups: Array<{ id: string }>;
+    }>(app, `/api/inbox/${messageId}/approvers`, approverToken);
+    const allOptions = [
+      ...(approverOptions.body.signers ?? []),
+      ...(approverOptions.body.backups ?? []),
+    ];
+    assert(
+      approverOptions.status === 200 &&
+        approverOptions.body.office?.id === office.id &&
+        approverOptions.body.backups.some((item) => item.id === otherAdmin.id),
+      'El aprobador consulta los firmantes elegibles para reasignar',
+    );
+    assert(
+      !allOptions.some((item) => item.id === sender.id),
+      'El remitente no aparece como responsable reasignable',
+    );
+
     const reassigned = await call<{ approverId: string }>(
       app,
       `/api/inbox/${messageId}/reassign`,
@@ -349,6 +370,173 @@ async function main(): Promise<void> {
 
     const recipientDetail = await call(app, `/api/inbox/${messageId}`, recipientToken);
     assert(recipientDetail.status === 200, 'El destinatario recibe el documento aprobado');
+
+    // Pendiente heredado sin responsable: visible para admins solo para reasignar.
+    const legacyCreated = await call<{ document: { id: string; version: number } }>(
+      app,
+      '/api/documents',
+      senderToken,
+      'POST',
+      {},
+    );
+    assert(legacyCreated.status === 201, 'El asistente crea un documento para el pendiente heredado');
+    const legacyDocumentId = legacyCreated.body.document.id;
+    createdIds.push(legacyDocumentId);
+    const [legacyMessage] = await db
+      .insert(documentMessages)
+      .values({
+        documentId: legacyDocumentId,
+        senderId: sender.id,
+        subject: 'Prueba heredada sin responsable',
+        body: '',
+        status: 'pending_approval',
+        documentVersion: legacyCreated.body.document.version,
+        senderOfficeId: office.id,
+        senderOfficeName: office.name,
+        approverId: null,
+      })
+      .returning();
+    if (!legacyMessage) throw new Error('No se pudo crear el pendiente heredado');
+    await db
+      .update(documents)
+      .set({ status: 'in_review' })
+      .where(eq(documents.id, legacyDocumentId));
+
+    const legacyList = await call<{ items: Array<{ id: string }> }>(
+      app,
+      '/api/inbox?scope=received&filter=pending',
+      otherToken,
+    );
+    assert(
+      legacyList.body.items.some((item) => item.id === legacyMessage.id),
+      'Un admin ve el pendiente heredado para reasignarlo',
+    );
+    const legacyDetail = await call<{
+      canApprove: boolean;
+      canReassign: boolean;
+      pendingApprover: null;
+    }>(app, `/api/inbox/${legacyMessage.id}`, otherToken);
+    assert(
+      legacyDetail.status === 200 &&
+        legacyDetail.body.canApprove === false &&
+        legacyDetail.body.canReassign === true &&
+        legacyDetail.body.pendingApprover === null,
+      'El detalle del pendiente heredado no permite aprobar y sí reasignar',
+    );
+
+    let legacyApproveBlocked = false;
+    try {
+      await approveMessage({
+        user: {
+          sub: otherAdmin.id,
+          email: otherAdmin.email,
+          name: otherAdmin.name,
+          role: otherAdmin.role,
+          menus: [],
+        },
+        messageId: legacyMessage.id,
+        expectedVersion: legacyCreated.body.document.version,
+        allowSenderExport: false,
+      });
+    } catch (error) {
+      legacyApproveBlocked = (error as { code?: string }).code === 'PENDING_APPROVER_MISSING';
+    }
+    assert(legacyApproveBlocked, 'Un pendiente heredado no se puede aprobar sin responsable');
+
+    const legacyOptions = await call<{
+      signers: Array<{ id: string }>;
+      backups: Array<{ id: string }>;
+    }>(app, `/api/inbox/${legacyMessage.id}/approvers`, otherToken);
+    assert(
+      legacyOptions.status === 200 &&
+        legacyOptions.body.signers.some((item) => item.id === approver.id),
+      'El admin consulta los responsables disponibles del pendiente heredado',
+    );
+    const legacyReassigned = await call<{ approverId: string }>(
+      app,
+      `/api/inbox/${legacyMessage.id}/reassign`,
+      otherToken,
+      'POST',
+      { approverId: approver.id, reason: 'Asignación de pendiente heredado' },
+    );
+    assert(
+      legacyReassigned.status === 200 && legacyReassigned.body.approverId === approver.id,
+      'El admin reasigna el pendiente heredado a un firmante',
+    );
+
+    // Pendiente asignado a un responsable que ya no puede firmar (inactivo).
+    const [inactiveApprover] = await db
+      .insert(users)
+      .values({
+        email: `smoke-office-inactive-${suffix}@example.test`,
+        name: 'Responsable inactivo',
+        role: 'admin',
+        isActive: true,
+      })
+      .returning();
+    if (!inactiveApprover) throw new Error('No se pudo crear el responsable inactivo');
+    extraUserIds.push(inactiveApprover.id);
+    const unavailableCreated = await call<{ document: { id: string; version: number } }>(
+      app,
+      '/api/documents',
+      senderToken,
+      'POST',
+      {},
+    );
+    assert(
+      unavailableCreated.status === 201,
+      'El asistente crea un documento para el pendiente con responsable no disponible',
+    );
+    const unavailableDocumentId = unavailableCreated.body.document.id;
+    createdIds.push(unavailableDocumentId);
+    const [unavailableMessage] = await db
+      .insert(documentMessages)
+      .values({
+        documentId: unavailableDocumentId,
+        senderId: sender.id,
+        subject: 'Prueba con responsable inactivo',
+        body: '',
+        status: 'pending_approval',
+        documentVersion: unavailableCreated.body.document.version,
+        senderOfficeId: office.id,
+        senderOfficeName: office.name,
+        approverId: inactiveApprover.id,
+      })
+      .returning();
+    if (!unavailableMessage) throw new Error('No se pudo crear el pendiente con responsable inactivo');
+    await db
+      .update(documents)
+      .set({ status: 'in_review' })
+      .where(eq(documents.id, unavailableDocumentId));
+    await db
+      .update(users)
+      .set({ isActive: false })
+      .where(eq(users.id, inactiveApprover.id));
+
+    const unavailableDetail = await call<{
+      canApprove: boolean;
+      canReassign: boolean;
+      pendingApprover: { id: string } | null;
+    }>(app, `/api/inbox/${unavailableMessage.id}`, otherToken);
+    assert(
+      unavailableDetail.status === 200 &&
+        unavailableDetail.body.canApprove === false &&
+        unavailableDetail.body.canReassign === true &&
+        unavailableDetail.body.pendingApprover?.id === inactiveApprover.id,
+      'Un admin ve el pendiente cuyo responsable quedó inactivo',
+    );
+    const unavailableReassigned = await call<{ approverId: string }>(
+      app,
+      `/api/inbox/${unavailableMessage.id}/reassign`,
+      otherToken,
+      'POST',
+      { approverId: approver.id, reason: 'El responsable anterior fue desactivado' },
+    );
+    assert(
+      unavailableReassigned.status === 200 &&
+        unavailableReassigned.body.approverId === approver.id,
+      'El admin reasigna el pendiente de un responsable inactivo',
+    );
 
     // Cancelación por el remitente.
     const createdCancel = await call<{ document: { id: string; version: number } }>(
@@ -404,7 +592,13 @@ async function main(): Promise<void> {
     }
     await db.delete(offices).where(eq(offices.id, office.id));
     await db.delete(users).where(
-      inArray(users.id, [sender.id, recipient.id, approver.id, otherAdmin.id]),
+      inArray(users.id, [
+        sender.id,
+        recipient.id,
+        approver.id,
+        otherAdmin.id,
+        ...extraUserIds,
+      ]),
     );
     await app.close();
     await sql.end({ timeout: 5 });

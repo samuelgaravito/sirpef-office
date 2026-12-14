@@ -739,6 +739,7 @@ cd backend
 | `npm run db:migrate:stats-menu` | Añade el módulo **Estadísticas** a los menús de los usuarios existentes (idempotente; solo añade, nunca quita). |
 | `npm run db:reconcile-counters` | Compara `document_counters` con los documentos **vivos** e informa/corrige desviaciones (`--apply`). Los documentos en la papelera no fijan el suelo: su número queda liberado. |
 | `npm run db:purge-empty-drafts` | Elimina definitivamente los borradores nunca usados (simulación por defecto; `--apply` ejecuta y deja bitácora). |
+| `npm run db:backfill-approvers` | Asigna responsable de firma a los pendientes heredados sin `approver_id` (simulación por defecto; `--to <correo>` fuerza un admin y `--apply` ejecuta con copia de seguridad). Deja sin tocar los que no tienen firmante elegible para reasignarlos en la bandeja. |
 | `npm run smoke:numbering` | Con la API levantada, verifica la numeración diferida: el borrador no consume número, el previsto no reserva, la oficialización asigna, las aprobaciones simultáneas no repiten y la papelera no bloquea la oficialización de otro documento. |
 | `npm run smoke:errors` | Comprueba que cada tipo de fallo (validación, ruta inexistente, sin sesión, content-type inválido) devuelva el estado y el mensaje correctos, en español y nombrando los campos que fallan. |
 | `npm run smoke:mobile-auth` | Con un SVA simulado, canjea la sesión nativa y abre `/api/mobile/bootstrap`. No necesita el SVA real. |
@@ -764,7 +765,7 @@ cd backend
 | `npm run smoke:realtime` | Levanta la API y comprueba el canal de eventos: el handshake acepta la cookie de sesión y rechaza al que no la tiene, un aviso solo llega a su destinatario y el envío y la aprobación de un documento avisan sin recargar (necesita PostgreSQL). |
 | `npm run smoke:realtime:proxy` | Con la web de desarrollo levantada, comprueba el mismo canal a través del proxy: login → cookie → handshake por el mismo origen. Acepta `ADMIN_EMAIL` / `ADMIN_PASSWORD`. |
 | `npm run smoke:push` | Comprueba el alta y la baja de suscripciones push (web y Android) contra PostgreSQL, sin enviar un push real. |
-| `npm run smoke:mobile-received` | Comprueba que un envío directo aparece en la bandeja `received` de la API móvil y que el contador se actualiza. |
+| `npm run smoke:mobile-received` | Comprueba que un envío aprobado por su responsable aparece en la bandeja `received` de la API móvil y que el contador se actualiza. |
 | `npm run smoke:bell` | Con la web de desarrollo levantada, comprueba en Chrome la campana flotante: aparece con el asunto, agrupa los avisos con contador, se va sola, y Ajustes permite activar o silenciar los avisos del sistema. |
 | `npm run smoke:send-once` | Con la web de desarrollo levantada, comprueba que el diálogo de envío se abre con **un solo clic** en un documento nuevo (la vista se remonta al crearlo y la intención tiene que sobrevivir). |
 | `node scripts/ui-smoke.mjs` | Prueba de humo de la UI con Chrome headless: previews reales de documentos y plantillas, hoja de Diseño con bandas editables y ancho de página completo, inserción de tablas y unión de celdas, creación directa de documentos, modal de diseño al crear plantilla y flujo completo (capturas en `/tmp/sirpefoffice-shots`). |

@@ -27,6 +27,8 @@ import {
 import { logActivity } from '../../lib/activity.js';
 import {
   defaultApproverForSender,
+  isPendingApproverUnavailable,
+  listApproverOptionsForSender,
   pendingApproverCondition,
   resolveApprover,
 } from '../../lib/approvers.js';
@@ -399,10 +401,13 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
     const canApprove = isPending && message.approverId === user.sub;
     const canReassign =
       isPending && (user.role === 'admin' || message.approverId === user.sub);
-    // Un pendiente legacy sin asignar solo se muestra a administradores y
-    // únicamente para reasignarlo: nunca para aprobarlo.
-    const legacyPendingVisible =
-      isPending && message.approverId === null && user.role === 'admin';
+    // Un pendiente heredado (sin aprobador) o cuyo responsable ya no puede
+    // firmar (inactivo, sin designación vigente) solo se muestra a
+    // administradores y únicamente para reasignarlo: nunca para aprobarlo.
+    const reassignablePendingVisible =
+      isPending &&
+      user.role === 'admin' &&
+      (await isPendingApproverUnavailable(message));
     const isApprover = message.approvedById !== null && message.approvedById === user.sub;
     const isAnnulled = message.status === 'cancelled' && message.annulledAt !== null;
     const canAnnul = isApprover && message.status === 'sent' && message.annulledAt === null;
@@ -411,7 +416,7 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       !isSender &&
       !isRecipient &&
       !canApprove &&
-      !legacyPendingVisible &&
+      !reassignablePendingVisible &&
       !isApprover
     ) {
       throw notFound('Mensaje no encontrado');
@@ -419,7 +424,13 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
 
     // Un documento todavía pendiente solo lo ve el remitente y su aprobador;
     // los destinatarios lo recibirán cuando se apruebe y envíe.
-    if (isPending && isRecipient && !isSender && !canApprove && !legacyPendingVisible) {
+    if (
+      isPending &&
+      isRecipient &&
+      !isSender &&
+      !canApprove &&
+      !reassignablePendingVisible
+    ) {
       throw notFound('Mensaje no encontrado');
     }
 
@@ -466,13 +477,13 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
 
     // El acceso del aprobador es dinámico (`getDocumentAccess`): no se crea
     // ningún `document_share` al abrir la solicitud. Un administrador que
-    // solo está viendo un pendiente legacy sin asignar recibe permiso de
-    // lectura local para poder llegar al botón de reasignar.
+    // solo está viendo un pendiente sin responsable disponible recibe
+    // permiso de lectura local para poder llegar al botón de reasignar.
     let permission: 'owner' | 'editor' | 'viewer';
     try {
       permission = (await getDocumentAccess(user.sub, message.documentId)).permission;
     } catch (error) {
-      if (!legacyPendingVisible) throw error;
+      if (!reassignablePendingVisible) throw error;
       permission = 'viewer';
     }
 
@@ -967,6 +978,32 @@ export async function inboxRoutes(app: FastifyInstance): Promise<void> {
       documentStatus: 'draft',
       docNumber: result.document.docNumber,
     };
+  });
+
+  /**
+   * Firmantes que pueden recibir este pendiente: los de la oficina del
+   * remitente y los respaldos globales, sin incluir al remitente. Solo para
+   * administradores (son quienes pueden reasignar).
+   */
+  app.get('/:id/approvers', async (request) => {
+    const user = await authenticate(request);
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+
+    const [message] = await db
+      .select({
+        status: documentMessages.status,
+        senderId: documentMessages.senderId,
+      })
+      .from(documentMessages)
+      .where(eq(documentMessages.id, id))
+      .limit(1);
+
+    if (!message || user.role !== 'admin') throw notFound('Mensaje no encontrado');
+    if (message.status !== 'pending_approval') {
+      throw conflict('Solo se puede reasignar un envío pendiente de aprobación');
+    }
+
+    return listApproverOptionsForSender(message.senderId);
   });
 
   /** Un admin o el aprobador actual reasigna el pendiente a otro firmante. */

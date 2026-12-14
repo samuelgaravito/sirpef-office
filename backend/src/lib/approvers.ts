@@ -1,6 +1,7 @@
-import { and, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
-import type { ApproverOption, UserCapabilities } from '@sirpefoffice/shared';
+import type { ApproverOption, OfficeSummary, UserCapabilities } from '@sirpefoffice/shared';
 
 import { db } from '../db/index.js';
 import {
@@ -165,11 +166,177 @@ export function pendingApproverCondition(user: Pick<ApproverUser, 'sub' | 'role'
     return (
       or(
         eq(documentMessages.approverId, user.sub),
-        isNull(documentMessages.approverId),
+        approverUnavailableCondition(),
       ) ?? eq(documentMessages.approverId, user.sub)
     );
   }
   return eq(documentMessages.approverId, user.sub);
+}
+
+/**
+ * Condición SQL cierta cuando el pendiente no tiene un responsable capaz de
+ * firmarlo hoy: sin aprobador (heredado), aprobador inactivo, degradado a
+ * miembro o que perdió su designación como firmante de la oficina del
+ * remitente/oficina activa/respaldo. Esos pendientes quedan visibles solo
+ * para administradores, únicamente para reasignarlos.
+ */
+function approverUnavailableCondition(): SQL {
+  return sql`not exists (
+    select 1 from ${users} approver_user
+    where approver_user.id = ${documentMessages.approverId}
+      and approver_user.is_active = true
+      and approver_user.role = 'admin'
+      and (
+        exists (
+          select 1 from ${officeSigners} backup_signer
+          where backup_signer.user_id = approver_user.id
+            and backup_signer.kind = 'backup'
+            and backup_signer.valid_to is null
+        )
+        or exists (
+          select 1 from ${officeSigners} office_signer
+          join ${offices} signer_office on signer_office.id = office_signer.office_id
+          where office_signer.user_id = approver_user.id
+            and office_signer.kind = 'office'
+            and office_signer.valid_to is null
+            and office_signer.office_id = ${documentMessages.senderOfficeId}
+            and signer_office.is_active = true
+        )
+      )
+  )`;
+}
+
+/** Versión en JS de `approverUnavailableCondition` para el detalle del mensaje. */
+export async function isPendingApproverUnavailable(
+  message: Pick<DocumentMessageRow, 'approverId' | 'senderOfficeId'>,
+): Promise<boolean> {
+  if (message.approverId === null) return true;
+
+  const [approver] = await db
+    .select({ isActive: users.isActive, role: users.role })
+    .from(users)
+    .where(eq(users.id, message.approverId))
+    .limit(1);
+
+  if (!approver?.isActive || approver.role !== 'admin') return true;
+
+  const designation = await findSignerDesignation(
+    message.approverId,
+    message.senderOfficeId,
+  );
+  if (!designation) return true;
+  if (designation.kind === 'office' && designation.officeActive !== true) return true;
+  return designation.kind !== 'office' && designation.kind !== 'backup';
+}
+
+/**
+ * Firmantes utilizables como responsable de un envío del remitente dado:
+ * los de su oficina activa y los respaldos globales, excluyendo al remitente.
+ * Se usa tanto en el envío web como al reasignar un pendiente.
+ */
+export async function listApproverOptionsForSender(
+  senderId: string,
+): Promise<{ office: OfficeSummary | null; signers: ApproverOption[]; backups: ApproverOption[] }> {
+  const [sender] = await db
+    .select({ officeId: users.officeId })
+    .from(users)
+    .where(eq(users.id, senderId))
+    .limit(1);
+
+  let office: OfficeSummary | null = null;
+  if (sender?.officeId) {
+    const [row] = await db
+      .select({
+        id: offices.id,
+        name: offices.name,
+        description: offices.description,
+        isActive: offices.isActive,
+      })
+      .from(offices)
+      .where(eq(offices.id, sender.officeId))
+      .limit(1);
+
+    if (row) {
+      const [members] = await db
+        .select({ total: count() })
+        .from(users)
+        .where(and(eq(users.officeId, row.id), eq(users.isActive, true)));
+      const [signersCount] = await db
+        .select({ total: count() })
+        .from(officeSigners)
+        .where(
+          and(
+            eq(officeSigners.officeId, row.id),
+            eq(officeSigners.kind, 'office'),
+            isNull(officeSigners.validTo),
+          ),
+        );
+
+      office = {
+        ...row,
+        memberCount: Number(members?.total ?? 0),
+        signerCount: Number(signersCount?.total ?? 0),
+      };
+    }
+  }
+
+  const ownOffice = alias(offices, 'approver_own_office');
+  const designationOffice = alias(offices, 'approver_designation_office');
+
+  const condition = sender?.officeId
+    ? or(
+        and(
+          eq(officeSigners.kind, 'office'),
+          eq(officeSigners.officeId, sender.officeId),
+          eq(designationOffice.isActive, true),
+        ),
+        eq(officeSigners.kind, 'backup'),
+      )
+    : eq(officeSigners.kind, 'backup');
+
+  const rows = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      avatarUrl: users.avatarUrl,
+      kind: officeSigners.kind,
+      designationOfficeName: designationOffice.name,
+      ownOfficeName: ownOffice.name,
+    })
+    .from(officeSigners)
+    .innerJoin(users, eq(users.id, officeSigners.userId))
+    .leftJoin(designationOffice, eq(designationOffice.id, officeSigners.officeId))
+    .leftJoin(ownOffice, eq(ownOffice.id, users.officeId))
+    .where(
+      and(
+        isNull(officeSigners.validTo),
+        eq(users.isActive, true),
+        eq(users.role, 'admin'),
+        ne(users.id, senderId),
+        condition,
+      ),
+    )
+    .orderBy(
+      sql`case when ${officeSigners.kind} = 'office' then 0 else 1 end`,
+      users.name,
+    );
+
+  const options: ApproverOption[] = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    avatarUrl: row.avatarUrl,
+    officeName:
+      row.kind === 'office' ? row.designationOfficeName : row.ownOfficeName,
+    kind: row.kind === 'backup' ? 'backup' : 'office',
+    canSign: true,
+    reason: null,
+  }));
+
+  return {
+    office,
+    signers: options.filter((option) => option.kind === 'office'),
+    backups: options.filter((option) => option.kind === 'backup'),
+  };
 }
 
 /**

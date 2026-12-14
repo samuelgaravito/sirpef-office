@@ -28,6 +28,7 @@
     "db:migrate:stats-menu": "tsx scripts/backfill-stats-menu.ts",
     "db:reconcile-counters": "tsx scripts/reconcile-counters.ts",
     "db:purge-empty-drafts": "tsx scripts/purge-empty-drafts.ts",
+    "db:backfill-approvers": "tsx scripts/backfill-approvers.ts",
     "predb:seed": "node ../scripts/sync-shared.mjs",
     "db:seed": "tsx src/db/seed.ts",
     "admin:reset": "tsx scripts/reset-admin.ts",

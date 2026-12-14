@@ -45,7 +45,13 @@ import { normalizeRouteId } from '@/lib/routes';
 import type { EmergencyEditSummary, ExportAccess } from '@sirpefoffice/shared';
 import { isDocumentMessage, isInboxMessage } from '@sirpefoffice/shared';
 import { useAuthStore } from '@/stores/auth';
-import type { InboxMessageDetail, InboxMessageSummary, ListResponse } from '@/types';
+import type {
+  ApproverOption,
+  InboxMessageDetail,
+  InboxMessageSummary,
+  ListResponse,
+  OfficeSummary,
+} from '@/types';
 
 const route = useRoute();
 const router = useRouter();
@@ -106,6 +112,7 @@ const canCancel = computed(
     !locked.value,
 );
 const canAnnul = computed(() => Boolean(message.value?.canAnnul));
+const canReassign = computed(() => Boolean(message.value?.canReassign && message.value.status === 'pending_approval'));
 const recipientNames = computed(() => message.value?.recipients.map((recipient) => recipient.name).join(', ') ?? '');
 const recipientCount = computed(() => message.value?.recipients.length ?? 0);
 const pendingPosition = computed(() => {
@@ -141,6 +148,24 @@ const restoredSentVersion = ref<number | null>(null);
 const restoringVersion = ref(false);
 /** Confirmación antes de descartar correcciones y volver a lo enviado. */
 const restoreConfirmOpen = ref(false);
+/** Diálogo de reasignación del responsable de firma de un pendiente. */
+const reassignOpen = ref(false);
+const reassignLoading = ref(false);
+const reassignSaving = ref(false);
+const reassignError = ref('');
+const reassignApproverId = ref<string | null>(null);
+const reassignReason = ref('');
+const reassignOptions = ref<{
+  office: OfficeSummary | null;
+  signers: ApproverOption[];
+  backups: ApproverOption[];
+} | null>(null);
+const reassignChoices = computed<ApproverOption[]>(() => {
+  const data = reassignOptions.value;
+  if (!data) return [];
+  const currentId = message.value?.pendingApprover?.id ?? null;
+  return [...data.signers, ...data.backups].filter((option) => option.id !== currentId);
+});
 const editedByMe = computed(
   () =>
     Boolean(
@@ -166,6 +191,7 @@ const showDecisionBlock = computed(() => {
   if (message.value.status === 'rejected') return true;
   if (message.value.annulledAt) return true;
   if (message.value.status === 'pending_approval' && message.value.isSender) return true;
+  if (message.value.status === 'pending_approval' && canReassign.value) return true;
   if (message.value.status === 'sent' && (message.value.isSender || auth.isAdmin)) return true;
   return false;
 });
@@ -437,6 +463,68 @@ async function cancelSend(): Promise<void> {
   }
 }
 
+async function openReassign(): Promise<void> {
+  const current = message.value;
+  if (!current) return;
+  reassignOpen.value = true;
+  reassignLoading.value = true;
+  reassignSaving.value = false;
+  reassignError.value = '';
+  reassignApproverId.value = null;
+  reassignReason.value = '';
+  reassignOptions.value = null;
+  try {
+    const data = await api.get<{
+      office: OfficeSummary | null;
+      signers: ApproverOption[];
+      backups: ApproverOption[];
+    }>(`/inbox/${current.id}/approvers`);
+    if (!alive) return;
+    reassignOptions.value = data;
+  } catch (error) {
+    if (!alive) return;
+    reassignError.value = explainError(
+      error,
+      'No se pudieron cargar los responsables disponibles',
+    );
+  } finally {
+    reassignLoading.value = false;
+  }
+}
+
+function closeReassign(): void {
+  if (reassignSaving.value) return;
+  reassignOpen.value = false;
+}
+
+async function submitReassign(): Promise<void> {
+  const current = message.value;
+  const approverId = reassignApproverId.value;
+  if (!current || !approverId || reassignSaving.value) return;
+  reassignSaving.value = true;
+  reassignError.value = '';
+  try {
+    await api.post(`/inbox/${current.id}/reassign`, {
+      approverId,
+      ...(reassignReason.value.trim() ? { reason: reassignReason.value.trim() } : {}),
+    });
+    reassignOpen.value = false;
+    toast.success('Pendiente reasignado');
+    await refreshInbox();
+    // Si el pendiente pasa a otra persona, el detalle deja de estar
+    // disponible para este administrador salvo que sea el remitente.
+    if (approverId === auth.user?.id || current.isSender) {
+      await load();
+    } else {
+      void router.push({ name: 'inbox' });
+    }
+  } catch (error) {
+    reassignError.value = explainError(error, 'No se pudo reasignar el pendiente');
+  } finally {
+    reassignSaving.value = false;
+  }
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
@@ -469,6 +557,7 @@ function onKeydown(event: KeyboardEvent): void {
 watch(messageId, () => {
   viewerExpanded.value = false;
   restoredSentVersion.value = null;
+  reassignOpen.value = false;
   void load();
 });
 function handleRealtime(event: import('@sirpefoffice/shared').RealtimeMessage): void {
@@ -743,6 +832,15 @@ onBeforeUnmount(() => {
                     </template>
                     <template #content>
                       <button
+                        v-if="canReassign"
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        @click="openReassign"
+                      >
+                        <ShieldCheck class="size-4" />
+                        Reasignar responsable
+                      </button>
+                      <button
                         type="button"
                         class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink-muted hover:bg-surface-hover hover:text-ink"
                         @click="openHistory(message.documentVersion)"
@@ -884,6 +982,41 @@ onBeforeUnmount(() => {
                     :class="['size-4', cancelling ? 'animate-spin' : '']"
                   />
                   Cancelar envío
+                </button>
+                <button
+                  v-if="canReassign"
+                  type="button"
+                  class="btn btn-outline mt-2 w-full"
+                  @click="openReassign"
+                >
+                  <ShieldCheck class="size-4" />
+                  {{ message.pendingApprover ? 'Reasignar responsable' : 'Asignar responsable' }}
+                </button>
+              </template>
+
+              <!-- Pendiente heredado o con responsable no disponible -->
+              <template v-else-if="message.status === 'pending_approval' && canReassign">
+                <p class="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-ink-subtle">
+                  <ShieldCheck class="size-3.5" />
+                  Pendiente sin responsable disponible
+                </p>
+                <p class="mt-1 text-[13px] leading-snug text-ink-muted">
+                  <template v-if="message.pendingApprover">
+                    Está asignado a {{ message.pendingApprover.name }}, pero ya no puede firmar
+                    este documento.
+                  </template>
+                  <template v-else>
+                    Es una solicitud heredada sin responsable asignado. Asígnala a un firmante
+                    para que pueda revisarse.
+                  </template>
+                </p>
+                <button
+                  type="button"
+                  class="btn btn-primary mt-3 w-full"
+                  @click="openReassign"
+                >
+                  <ShieldCheck class="size-4" />
+                  {{ message.pendingApprover ? 'Reasignar responsable' : 'Asignar responsable' }}
                 </button>
               </template>
 
@@ -1219,6 +1352,107 @@ onBeforeUnmount(() => {
           @click="restoreSentVersion"
         >
           {{ restoringVersion ? 'Restaurando…' : 'Volver a la versión enviada' }}
+        </button>
+      </template>
+    </BaseModal>
+
+    <BaseModal
+      :open="reassignOpen"
+      title="Reasignar responsable de firma"
+      description="El pendiente solo será visible y firmable por la persona que elijas."
+      size="md"
+      @close="closeReassign"
+    >
+      <p v-if="reassignLoading" class="flex items-center gap-2 text-[13px] text-ink-muted">
+        <Loader2 class="size-4 animate-spin" />
+        Cargando responsables…
+      </p>
+      <p
+        v-else-if="reassignError && !reassignOptions"
+        class="rounded-lg border border-danger/20 bg-danger-soft/50 px-3 py-2 text-[12.5px] text-danger"
+      >
+        {{ reassignError }}
+      </p>
+      <template v-else-if="reassignOptions">
+        <p v-if="message?.pendingApprover" class="text-[12.5px] text-ink-muted">
+          Responsable actual:
+          <strong class="font-medium text-ink">{{ message.pendingApprover.name }}</strong>
+        </p>
+        <p v-else class="text-[12.5px] text-ink-muted">
+          Este pendiente heredado no tiene responsable asignado.
+        </p>
+
+        <p
+          v-if="reassignChoices.length === 0"
+          class="mt-2 rounded-lg border border-warning/25 bg-warning-soft/60 px-3 py-2 text-[12.5px] leading-snug text-warning"
+        >
+          No hay otro firmante disponible para la oficina del remitente ni respaldos globales.
+          Un administrador debe designarlos en <strong class="font-semibold">Oficinas</strong>.
+        </p>
+        <template v-else>
+          <div class="mt-2 max-h-64 space-y-1 overflow-y-auto pr-1">
+            <label
+              v-for="option in reassignChoices"
+              :key="option.id"
+              :class="[
+                'flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors',
+                reassignApproverId === option.id
+                  ? 'border-accent/40 bg-accent-soft/50'
+                  : 'border-hairline hover:bg-surface-hover',
+              ]"
+            >
+              <input
+                v-model="reassignApproverId"
+                type="radio"
+                name="reassign-approver"
+                class="sr-only"
+                :value="option.id"
+              />
+              <UserAvatar :name="option.name" :src="option.avatarUrl" size="xs" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-medium text-ink">{{ option.name }}</span>
+                <span class="block truncate text-[12px] text-ink-muted">
+                  {{
+                    option.kind === 'backup'
+                      ? 'Respaldo global'
+                      : option.officeName
+                        ? `Oficina ${option.officeName}`
+                        : 'Firmante de oficina'
+                  }}
+                </span>
+              </span>
+              <CheckCircle2 v-if="reassignApproverId === option.id" class="size-4 shrink-0 text-accent" />
+            </label>
+          </div>
+          <label class="mt-3 block">
+            <span class="label">Motivo (opcional)</span>
+            <textarea
+              v-model="reassignReason"
+              rows="2"
+              maxlength="500"
+              class="field mt-1 w-full"
+              placeholder="Ej.: el responsable está de vacaciones"
+            />
+          </label>
+          <p v-if="reassignError" class="mt-2 text-[12.5px] text-danger">{{ reassignError }}</p>
+        </template>
+      </template>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn-outline"
+          :disabled="reassignSaving"
+          @click="closeReassign"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="!reassignApproverId || reassignSaving"
+          @click="submitReassign"
+        >
+          {{ reassignSaving ? 'Reasignando…' : 'Reasignar' }}
         </button>
       </template>
     </BaseModal>

@@ -349,13 +349,19 @@ Esta sección actualiza el análisis con las decisiones que se llevaron a códig
   - gate `assertPendingApprover` en aprobar, rechazar, desafío y sellado;
   - acceso dinámico del aprobador, sin shares masivos ni auto-share;
   - `POST /inbox/:id/cancel` y `POST /inbox/:id/reassign`;
+  - `GET /inbox/:id/approvers` y la UI de reasignación en la bandeja (pendientes
+    heredados o con responsable inactivo/sin designación vigente);
+  - `npm run db:backfill-approvers` para asignar responsable a pendientes heredados
+    (simulación por defecto; `--to` y `--apply` con copia de seguridad y eventos);
   - emergencia asignada al admin que la autoriza;
   - notificaciones por lotes.
 - Pruebas:
   - `npm run smoke:offices` cubre oficinas, preview, envío, visibilidad, gate,
-    reasignación y cancelación;
-  - `smoke:inbox`, `smoke:annul`, `smoke:realtime`, `smoke:emergency-edit` y
-    `smoke:mobile-sign` adaptados al aprobador.
+    reasignación (incluidos heredados y responsable inactivo), `GET /inbox/:id/approvers`
+    y cancelación;
+  - `smoke:inbox`, `smoke:annul`, `smoke:realtime`, `smoke:emergency-edit`,
+    `smoke:mobile-sign`, `smoke:mobile-received` y demos (`demo:review`, `demo:inbox`)
+    adaptados al aprobador.
 
 ### Decisiones finales
 
@@ -371,13 +377,11 @@ Esta sección actualiza el análisis con las decisiones que se llevaron a códig
 
 ### Pendiente
 
-- UI de reasignación de pendientes (el endpoint existe; la bandeja aún no la expone).
-- Actualizar los smokes restantes que crean envíos sin `approverId`
-  (`review-demo`, `inbox-demo`, `mobile-received`) y revisar el smoke de
-  numeración, que ya tenía un fallo ajeno a oficinas.
+- Revisar el smoke de numeración, que ya tenía un fallo ajeno a oficinas.
 - Sustitución del aprobador inactivo en anulación/emergencia con TOTP y motivo.
 - Limpieza auditada de `document_shares` masivos heredados.
-- Segunda release: backfill de pendientes legacy y `CHECK` de aprobador no nulo.
+- Segunda release: ejecutar `db:backfill-approvers` en producción (simular antes)
+  y `CHECK` de aprobador no nulo.
 
 ### Verificación realizada
 

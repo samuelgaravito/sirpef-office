@@ -1,10 +1,9 @@
-import { and, asc, count, eq, ilike, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
 import type {
-  ApproverOption,
   OfficeDetail,
   OfficeMember,
   OfficeSummary,
@@ -18,6 +17,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
+import { listApproverOptionsForSender } from '../../lib/approvers.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import { closeOfficeSignerDesignations } from '../../lib/office-signers.js';
 
@@ -419,72 +419,7 @@ export async function officeRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get('/approvers', async (request) => {
     const user = await authenticate(request);
-
-    const [sender] = await db
-      .select({ officeId: users.officeId })
-      .from(users)
-      .where(eq(users.id, user.sub))
-      .limit(1);
-
-    const ownOffice = alias(offices, 'approver_own_office');
-    const designationOffice = alias(offices, 'approver_designation_office');
-
-    const condition = sender?.officeId
-      ? or(
-          and(
-            eq(officeSigners.kind, 'office'),
-            eq(officeSigners.officeId, sender.officeId),
-            eq(designationOffice.isActive, true),
-          ),
-          eq(officeSigners.kind, 'backup'),
-        )
-      : eq(officeSigners.kind, 'backup');
-
-    const rows = await db
-      .select({
-        id: users.id,
-        name: users.name,
-        avatarUrl: users.avatarUrl,
-        kind: officeSigners.kind,
-        designationOfficeName: designationOffice.name,
-        ownOfficeName: ownOffice.name,
-      })
-      .from(officeSigners)
-      .innerJoin(users, eq(users.id, officeSigners.userId))
-      .leftJoin(
-        designationOffice,
-        eq(designationOffice.id, officeSigners.officeId),
-      )
-      .leftJoin(ownOffice, eq(ownOffice.id, users.officeId))
-      .where(
-        and(
-          isNull(officeSigners.validTo),
-          eq(users.isActive, true),
-          eq(users.role, 'admin'),
-          condition,
-        ),
-      )
-      .orderBy(
-        sql`case when ${officeSigners.kind} = 'office' then 0 else 1 end`,
-        asc(users.name),
-      );
-
-    const options: ApproverOption[] = rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      avatarUrl: row.avatarUrl,
-      officeName:
-        row.kind === 'office' ? row.designationOfficeName : row.ownOfficeName,
-      kind: row.kind === 'backup' ? 'backup' : 'office',
-      canSign: true,
-      reason: null,
-    }));
-
-    return {
-      office: sender?.officeId ? await loadOfficeSummary(sender.officeId) : null,
-      signers: options.filter((option) => option.kind === 'office'),
-      backups: options.filter((option) => option.kind === 'backup'),
-    };
+    return listApproverOptionsForSender(user.sub);
   });
 
   /** Miembros activos de una oficina, sin correo. */

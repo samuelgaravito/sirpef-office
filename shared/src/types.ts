@@ -647,6 +647,8 @@ export interface InboxMessageDetail extends InboxMessageSummary {
   /** Estado completo de exportación para esta sesión. */
   exportAccess: ExportAccess;
   canApprove: boolean;
+  /** El usuario actual puede reasignar este pendiente a otro firmante. */
+  canReassign: boolean;
   /** Responsable asignado para firmar este pendiente, si existe. */
   pendingApprover: { id: string; name: string } | null;
   /** El aprobador del memo puede anularlo si sigue aprobado y enviado. */

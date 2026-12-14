@@ -80,7 +80,9 @@ JAVA_HOME=/ruta/al/jdk17 ./scripts/build-dev-wifi.sh
 - Scripts de datos (idempotentes, con copia en `backend/data/backups/`):
   `db:migrate:fullwidth`, `db:migrate:numbering`, `db:migrate:stats-menu`,
   `db:reconcile-counters` (`--apply`),
-  `db:purge-empty-drafts` (`--apply`).
+  `db:purge-empty-drafts` (`--apply`),
+  `db:backfill-approvers` (`--to <correo>`, `--apply`; asigna responsable a los
+  pendientes heredados sin `approver_id`).
 - `npm run db:seed` crea el admin, **4 diseños y 8 plantillas**; no duplica si ya existen.
 - `npm run admin:reset` realinea email y contraseña del admin con `SEED_ADMIN_*`.
 
@@ -109,8 +111,8 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
   informe y comprobar el 404 de otro usuario.
 - `npm run smoke:push` prueba el alta y la baja de suscripciones push (web y Android)
   contra PostgreSQL, sin enviar un push real.
-- `npm run smoke:mobile-received` comprueba que un envío directo aparece en la
-  bandeja `received` de la API móvil y que el contador se actualiza.
+- `npm run smoke:mobile-received` comprueba que un envío aprobado por su responsable
+  aparece en la bandeja `received` de la API móvil y que el contador se actualiza.
 - `npm run smoke:mobile-auth` levanta un SVA simulado en un puerto efímero y prueba el
   canje de sesión nativa y `/api/mobile/bootstrap`. **No necesita el SVA real.**
 - `npm run smoke:annul` prueba la anulación de un memo aprobado contra la API y la base
@@ -149,7 +151,7 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
   y sin acceso responde 404.
 - `npm run smoke:offices` prueba oficinas y aprobador asignado: CRUD, preview de
   destinatarios, envío con responsable, visibilidad exclusiva, gate de firma, reasignación
-  y cancelación.
+  (incluidos pendientes heredados y responsables inactivos) y cancelación.
 - `npm run smoke:*` restantes (inbox, annul, numbering, campaign, template-share) necesitan **la API
   levantada** en `SD_API` (por defecto `http://localhost:3101/api`) y **la misma base de
   datos**: importan `src/db/index.js` y firman tokens con `signAccessToken`. Crean
