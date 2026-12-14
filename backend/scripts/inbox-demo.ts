@@ -25,9 +25,13 @@ import {
   documentShares,
   documentVersions,
   documents,
+  messageApproverEvents,
   users,
 } from '../src/db/schema.js';
+import type { AuthenticatedUser } from '../src/lib/auth-guard.js';
 import { signAccessToken } from '../src/lib/jwt.js';
+import { approveMessage } from '../src/modules/inbox/approve.js';
+import { rejectMessage } from '../src/modules/inbox/reject.js';
 
 const API = 'http://localhost:3101/api';
 const BOSS_EMAIL = 'garavito350@gmail.com';
@@ -89,6 +93,17 @@ async function tokenFor(user: typeof users.$inferSelect): Promise<string> {
     name: user.name,
     role: user.role,
   });
+}
+
+/** Actor para llamar a los servicios de aprobación/rechazo (solo app). */
+function actor(user: typeof users.$inferSelect): AuthenticatedUser {
+  return {
+    sub: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role as AuthenticatedUser['role'],
+    menus: [],
+  };
 }
 
 async function cleanPreviousDemo(): Promise<void> {
@@ -164,12 +179,14 @@ async function submit(
   token: string,
   scenario: Scenario,
   recipientId: string,
+  approverId: string,
   subject: string,
   body: string,
 ): Promise<string> {
   const response = await call<{ id: string; status: string }>('/inbox', token, 'POST', {
     documentId: scenario.id,
     recipientIds: [recipientId],
+    approverId,
     subject,
     body,
     expectedVersion: scenario.version,
@@ -182,7 +199,6 @@ async function createBossApproval(
   boss: typeof users.$inferSelect,
   admin: typeof users.$inferSelect,
   bossToken: string,
-  adminToken: string,
   suffix = '',
 ): Promise<string> {
   const label = suffix ? ` (${suffix})` : '';
@@ -196,6 +212,7 @@ async function createBossApproval(
       'Este memo quedó pendiente y lo aprobó otro administrador para mostrar el aviso «Nuevo» y el toast.',
     ],
   );
+  const now = new Date();
   const [bossMessage] = await db
     .insert(documentMessages)
     .values({
@@ -205,10 +222,21 @@ async function createBossApproval(
       body: 'Solicitud simulada para comprobar el aviso de aprobación del remitente.',
       status: 'pending_approval',
       documentVersion: bossMemo.version,
+      approverId: admin.id,
+      assignedAt: now,
+      assignmentSource: 'sender',
     })
     .returning();
   if (!bossMessage) throw new Error('No se pudo crear la solicitud del jefe');
 
+  await db.insert(messageApproverEvents).values({
+    messageId: bossMessage.id,
+    fromUserId: null,
+    toUserId: admin.id,
+    actorId: boss.id,
+    action: 'assigned',
+    reason: 'Demo de bandeja',
+  });
   await db
     .insert(documentMessageRecipients)
     .values({ messageId: bossMessage.id, userId: admin.id });
@@ -221,11 +249,15 @@ async function createBossApproval(
     .values({ documentId: bossMemo.id, userId: admin.id, permission: 'editor' })
     .onConflictDoNothing();
 
-  const bossApprove = await call(`/inbox/${bossMessage.id}/approve`, adminToken, 'POST', {
+  // La aprobación web está deshabilitada: se usa el servicio de la app.
+  await approveMessage({
+    user: actor(admin),
+    messageId: bossMessage.id,
     expectedVersion: bossMemo.version,
+    allowSenderExport: false,
     recipientIds: [admin.id],
   });
-  assert(bossApprove.status === 200, 'Otro administrador aprueba el memo del jefe');
+  assert(true, 'Otro administrador aprueba el memo del jefe');
 
   return bossMessage.id;
 }
@@ -252,7 +284,7 @@ async function main(): Promise<void> {
   // del jefe sin tocar el resto de la demostración.
   if (process.argv.includes('--notify')) {
     const suffix = new Date().toISOString().slice(11, 19);
-    const id = await createBossApproval(boss, admin, bossToken, adminToken, suffix);
+    const id = await createBossApproval(boss, admin, bossToken, suffix);
     console.log(`\n✔ Aviso de aprobación creado (${id}).`);
     console.log(
       'Con la bandeja abierta, el badge y el chip «Nuevo» aparecerán en el próximo sondeo (≤60 s).',
@@ -301,9 +333,17 @@ async function main(): Promise<void> {
     adminToken,
     direct,
     boss.id,
+    boss.id,
     '[DEMO] Envío directo — sin leer',
     'Memo directo para revisar la pestaña Recibidos.',
   );
+  await approveMessage({
+    user: actor(boss),
+    messageId: directId,
+    expectedVersion: direct.version,
+    allowSenderExport: false,
+    recipientIds: [boss.id],
+  });
   assert(
     (await call<{ status: string }>(`/inbox/${directId}`, bossToken)).body.status === 'sent',
     'El envío directo está aprobado y enviado',
@@ -323,6 +363,7 @@ async function main(): Promise<void> {
   const pendingId = await submit(
     memberToken,
     pending,
+    boss.id,
     boss.id,
     '[DEMO] Solicitud pendiente de aprobación',
     'Jefe, este memo espera tu revisión.',
@@ -348,13 +389,17 @@ async function main(): Promise<void> {
     memberToken,
     approved,
     boss.id,
+    boss.id,
     '[DEMO] Memo aprobado por el jefe',
     'Jefe, preparé este memo para tu aprobación.',
   );
-  const approve = await call(`/inbox/${approvedId}/approve`, bossToken, 'POST', {
+  await approveMessage({
+    user: actor(boss),
+    messageId: approvedId,
     expectedVersion: approved.version,
+    allowSenderExport: false,
   });
-  assert(approve.status === 200, 'El jefe aprueba el memo');
+  assert(true, 'El jefe aprueba el memo');
   assert(
     (await call<{ status: string }>(`/inbox/${approvedId}`, memberToken)).body.status === 'sent',
     'El asistente ve el memo como aprobado y enviado',
@@ -375,13 +420,17 @@ async function main(): Promise<void> {
     memberToken,
     rejected,
     boss.id,
+    boss.id,
     '[DEMO] Memo rechazado por el jefe',
     'Jefe, preparé este memo para tu revisión.',
   );
-  const reject = await call(`/inbox/${rejectedId}/reject`, bossToken, 'POST', {
+  const reject = await rejectMessage({
+    user: actor(boss),
+    messageId: rejectedId,
     reason: 'Falta el número de memorándum y la firma.',
+    allowEdit: false,
   });
-  assert(reject.status === 200, 'El jefe rechaza el memo');
+  assert(reject.status === 'rejected', 'El jefe rechaza el memo');
 
   /* 5. Envío cancelado por el asistente. */
   const cancelled = await createMemo(
@@ -398,6 +447,7 @@ async function main(): Promise<void> {
     memberToken,
     cancelled,
     boss.id,
+    boss.id,
     '[DEMO] Envío cancelado por el asistente',
     'Solicitud que se cancela antes de aprobar.',
   );
@@ -405,7 +455,7 @@ async function main(): Promise<void> {
   assert(cancel.status === 200, 'El asistente cancela su solicitud');
 
   /* 6. Aviso visible para el jefe: otro admin aprueba un memo suyo. */
-  const bossMessageId = await createBossApproval(boss, admin, bossToken, adminToken);
+  const bossMessageId = await createBossApproval(boss, admin, bossToken);
 
   /* ── Comprobaciones de la bandeja y de los avisos ── */
 

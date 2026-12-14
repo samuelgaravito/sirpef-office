@@ -27,6 +27,7 @@ import {
 } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
 import { hashPassword } from '../src/lib/password.js';
+import { rejectMessage } from '../src/modules/inbox/reject.js';
 
 const API = process.env.SD_API ?? 'http://localhost:3101/api';
 const TITLE_PREFIX = 'DEMO REVISIÓN ·';
@@ -187,6 +188,7 @@ async function submitToApproval(
   const submitted = await call<{ id: string; status: string }>('/inbox', token, 'POST', {
     documentId,
     recipientIds: [adminId],
+    approverId: adminId,
     subject,
     body,
     expectedVersion,
@@ -206,7 +208,6 @@ async function main(): Promise<void> {
 
   const member = await ensureDemoMember();
   const memberToken = await tokenFor(member);
-  const adminToken = await tokenFor(admin);
 
   const [template] = await db
     .select({ id: templates.id })
@@ -270,11 +271,22 @@ async function main(): Promise<void> {
     'Solicitud de revisión · Documento para corrección',
     'Adjunto el memorándum para su revisión.',
   );
-  const rejected = await call(`/inbox/${rejectedMessageId}/reject`, adminToken, 'POST', {
+  // El rechazo desde la web está deshabilitado: se usa el mismo servicio que
+  // la app de firma, igual que en los smokes.
+  const adminUser = {
+    sub: admin.id,
+    email: admin.email,
+    name: admin.name,
+    role: admin.role,
+    menus: [],
+  } as const;
+  const rejected = await rejectMessage({
+    user: adminUser,
+    messageId: rejectedMessageId,
     reason: 'Falta la firma del jefe y ajustar el párrafo final del cuerpo.',
     allowEdit: true,
   });
-  assert(rejected.status === 200, 'Documento devuelto para corrección');
+  assert(rejected.status === 'rejected', 'Documento devuelto para corrección');
 
   console.log('');
   console.log('──────────────────────────────────────────────');

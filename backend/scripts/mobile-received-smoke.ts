@@ -7,8 +7,9 @@ import { eq } from 'drizzle-orm';
 
 import { buildApp } from '../src/app.js';
 import { db, sql } from '../src/db/index.js';
-import { documents, users } from '../src/db/schema.js';
+import { documents, officeSigners, users } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
+import { approveMessage } from '../src/modules/inbox/approve.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`✖ ${message}`);
@@ -30,6 +31,23 @@ async function main(): Promise<void> {
     })
     .returning();
   if (!member) throw new Error('No se pudo crear el destinatario');
+
+  const [approver] = await db
+    .insert(users)
+    .values({
+      email: `smoke-received-approver-${Date.now()}@example.com`,
+      name: 'Responsable de firma de prueba',
+      role: 'admin',
+      isActive: true,
+    })
+    .returning();
+  if (!approver) throw new Error('No se pudo crear el responsable de firma');
+
+  await db.insert(officeSigners).values({
+    userId: approver.id,
+    kind: 'backup',
+    createdBy: admin.id,
+  });
 
   const tokenFor = (user: typeof admin) =>
     signAccessToken({ sub: user.id, email: user.email, name: user.name, role: user.role });
@@ -70,11 +88,30 @@ async function main(): Promise<void> {
     const sent = await call<{ id: string; status: string }>('/inbox', adminToken, 'POST', {
       documentId,
       recipientIds: [member.id],
+      approverId: approver.id,
       subject: 'Envío directo de prueba',
       body: 'Comprueba la bandeja Recibidos.',
       expectedVersion: created.data.document.version,
     });
-    assert(sent.status === 201 && sent.data.status === 'sent', 'El envío directo se crea');
+    assert(
+      sent.status === 201 && sent.data.status === 'pending_approval',
+      'El envío queda pendiente del responsable de firma',
+    );
+
+    // El responsable firma: el mismo servicio que usa la app móvil.
+    await approveMessage({
+      user: {
+        sub: approver.id,
+        email: approver.email,
+        name: approver.name,
+        role: approver.role,
+        menus: [],
+      } as Parameters<typeof approveMessage>[0]['user'],
+      messageId: sent.data.id,
+      expectedVersion: created.data.document.version,
+      allowSenderExport: false,
+      recipientIds: [member.id],
+    });
 
     const received = await call<{
       items: Array<{ id: string; documentId: string; subject: string }>;
@@ -109,6 +146,9 @@ async function main(): Promise<void> {
       await db.delete(documents).where(eq(documents.id, documentId));
     }
     await db.delete(users).where(eq(users.id, member.id));
+    if (typeof approver !== 'undefined' && approver) {
+      await db.delete(users).where(eq(users.id, approver.id));
+    }
     await app.close();
     await sql.end({ timeout: 5 });
   }
