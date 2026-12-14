@@ -518,6 +518,7 @@ async function main(): Promise<void> {
     const sent = await call<{ id: string; status: string }>('/inbox', memberToken, 'POST', {
       documentId: response.body.document.id,
       recipientIds: [admin.id],
+      approverId: admin.id,
       subject: scenario.subject,
       body: scenario.body,
       expectedVersion: response.body.document.version,
