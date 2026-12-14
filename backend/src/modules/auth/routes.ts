@@ -821,6 +821,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           name: user.name,
           role: user.role,
           menus: user.menuKeys,
+          clientKind: 'token',
+          sessionDeviceId: body.deviceId,
         },
         mode: 'pairing',
         code: body.code,
@@ -832,6 +834,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       await revokeOtherSessions({ userId: user.id, kind: 'token' });
       const session = await issueMobileSession(request, user, {
         refreshDays: env.REFRESH_TOKEN_TTL_DAYS,
+        deviceId: body.deviceId,
         clientKind: 'token',
         bindAccessToken: false,
       });

@@ -1,8 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
-import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
-import { badRequest } from '../../lib/errors.js';
+import {
+  requireFirmaAdmin,
+  requireFirmaSession,
+  requireMobileSession,
+  requireTokenSession,
+} from '../../lib/auth-guard.js';
+import { badRequest, forbidden } from '../../lib/errors.js';
 import { totpKeyring } from '../../lib/totp.js';
 import {
   authorizeSignature,
@@ -56,7 +61,7 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
 
   /** Estado del token. Nunca devuelve el secreto. */
   app.get('/mobile/token/status', async (request, reply) => {
-    const auth = await authenticate(request);
+    const auth = await requireMobileSession(request);
     reply.header('Cache-Control', 'no-store');
     return totpStatus(auth);
   });
@@ -66,9 +71,12 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/token/device-challenge',
     { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const auth = await authenticate(request);
+      const auth = await requireFirmaSession(request);
       const body = purposeSchema.parse(request.body);
       const deviceId = deviceIdFrom(request.headers);
+      if (deviceId !== auth.sessionDeviceId) {
+        throw forbidden('El dispositivo no coincide con la sesión de la app Firma');
+      }
       reply.header('Cache-Control', 'no-store');
       return createDeviceChallenge({ user: auth, deviceId, purpose: body.purpose });
     },
@@ -79,9 +87,12 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/token/pairing',
     { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const auth = await requireAdmin(request);
+      const auth = await requireFirmaAdmin(request);
       const body = deviceProofSchema.parse(request.body);
       const deviceId = deviceIdFrom(request.headers);
+      if (deviceId !== auth.sessionDeviceId) {
+        throw forbidden('El dispositivo no coincide con la sesión de la app Firma');
+      }
       reply.header('Cache-Control', 'no-store');
       return createPairingCode({
         user: auth,
@@ -97,9 +108,12 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/token/recovery-codes',
     { config: { rateLimit: { max: 3, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const auth = await requireAdmin(request);
+      const auth = await requireFirmaAdmin(request);
       const body = deviceProofSchema.parse(request.body);
       const deviceId = deviceIdFrom(request.headers);
+      if (deviceId !== auth.sessionDeviceId) {
+        throw forbidden('El dispositivo no coincide con la sesión de la app Firma');
+      }
       reply.header('Cache-Control', 'no-store');
       return createRecoveryCodes({
         user: auth,
@@ -115,8 +129,11 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/token/pair',
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const auth = await authenticate(request);
+      const auth = await requireTokenSession(request);
       const body = pairSchema.parse(request.body);
+      if (body.deviceId !== auth.sessionDeviceId) {
+        throw forbidden('El dispositivo no coincide con la sesión de la app Token');
+      }
       const result = await pairToken({
         user: auth,
         mode: body.mode,
@@ -135,13 +152,16 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/token/reset',
     { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const auth = await authenticate(request);
+      const auth = await requireTokenSession(request);
       const body = z
         .object({
           deviceId: z.string().trim().min(8).max(200),
           deviceLabel: z.string().trim().max(120).optional(),
         })
         .parse(request.body ?? {});
+      if (body.deviceId !== auth.sessionDeviceId) {
+        throw forbidden('El dispositivo no coincide con la sesión de la app Token');
+      }
       const result = await resetTotpSecret({
         user: auth,
         deviceId: body.deviceId,
@@ -154,10 +174,13 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
 
   /** Desvincula el teléfono Token y borra el secreto del servidor. */
   app.post('/mobile/token/unpair', async (request) => {
-    const auth = await authenticate(request);
+    const auth = await requireTokenSession(request);
     const body = z
       .object({ deviceId: z.string().trim().min(8).max(200) })
       .parse(request.body ?? {});
+    if (body.deviceId !== auth.sessionDeviceId) {
+      throw forbidden('El dispositivo no coincide con la sesión de la app Token');
+    }
     return unpairTotp(auth, body.deviceId);
   });
 
@@ -169,10 +192,13 @@ export async function tokenRoutes(app: FastifyInstance): Promise<void> {
     '/documents/:id/sign-authorization',
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (request) => {
-      const auth = await requireAdmin(request);
+      const auth = await requireFirmaAdmin(request);
       const { id } = z.object({ id: z.uuid() }).parse(request.params);
       const body = signAuthorizationSchema.parse(request.body);
       const deviceId = deviceIdFrom(request.headers);
+      if (deviceId !== auth.sessionDeviceId) {
+        throw forbidden('El dispositivo no coincide con la sesión de la app Firma');
+      }
       return authorizeSignature({
         user: auth,
         documentId: id,

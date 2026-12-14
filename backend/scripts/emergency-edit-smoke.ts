@@ -24,7 +24,7 @@ import {
   users,
 } from '../src/db/schema.js';
 import { closePdfBrowser } from '../src/export/pdf.js';
-import { signAccessToken } from '../src/lib/jwt.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 import { sha256Hex } from '../src/lib/stable-json.js';
 import {
   currentTotpStep,
@@ -100,18 +100,12 @@ async function main(): Promise<void> {
     pairedDeviceLabel: 'Teléfono de prueba',
   });
 
-  const approverToken = await signAccessToken({
-    sub: approver.id,
-    email: approver.email,
-    name: approver.name,
-    role: approver.role,
-  });
-  const otherToken = await signAccessToken({
-    sub: otherAdmin.id,
-    email: otherAdmin.email,
-    name: otherAdmin.name,
-    role: otherAdmin.role,
-  });
+  const approverToken = (
+    await createScriptMobileSession(approver, { kind: 'firma' })
+  ).token;
+  const otherToken = (
+    await createScriptMobileSession(otherAdmin, { kind: 'firma' })
+  ).token;
 
   const docNumber = `EMG-${Date.now()}`;
   const [document] = await db

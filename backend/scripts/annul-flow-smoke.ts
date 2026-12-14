@@ -12,7 +12,7 @@ import {
   offices,
   users,
 } from '../src/db/schema.js';
-import { signAccessToken } from '../src/lib/jwt.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
 import { totpCredentials } from '../src/db/schema.js';
 import {
@@ -109,12 +109,7 @@ function readZipEntry(zip: Buffer, entryName: string): string | null {
 }
 
 async function tokenFor(user: { id: string; email: string; name: string; role: 'admin' | 'member' }) {
-  return signAccessToken({
-    sub: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-  });
+  return (await createScriptMobileSession(user, { kind: 'firma' })).token;
 }
 
 async function main(): Promise<void> {

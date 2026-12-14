@@ -31,7 +31,8 @@ import {
 } from '../src/db/schema.js';
 import { closePdfBrowser } from '../src/export/pdf.js';
 import { env } from '../src/env.js';
-import { generateRefreshToken, refreshTokenExpiry, signAccessToken } from '../src/lib/jwt.js';
+import { generateRefreshToken, refreshTokenExpiry } from '../src/lib/jwt.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 import { numberDocumentInTx } from '../src/lib/counter.js';
 import { hashPassword } from '../src/lib/password.js';
 import { buildSigningPayload, canonicalContentHash, newVerificationToken } from '../src/lib/signature.js';
@@ -105,12 +106,18 @@ async function main(): Promise<void> {
     createdBy: signer.id,
   });
 
-  const token = await signAccessToken({
-    sub: signer.id,
-    email: signer.email,
-    name: signer.name,
-    role: signer.role,
+  const { publicKey, privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
   });
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const deviceId = `smoke-device-${Date.now()}`;
+  const token = (
+    await createScriptMobileSession(signer, {
+      kind: 'firma',
+      deviceId,
+      publicKey: publicKeyPem,
+    })
+  ).token;
 
   const app = await buildApp();
   let documentId: string | null = null;
@@ -269,12 +276,6 @@ async function main(): Promise<void> {
       'La versión enviada original sigue inmutable tras la corrección',
     );
 
-    const { publicKey, privateKey } = generateKeyPairSync('ec', {
-      namedCurve: 'prime256v1',
-    });
-    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-    const deviceId = `smoke-device-${Date.now()}`;
-
     const device = await call<{ device: { id: string } }>(
       app,
       '/api/mobile/devices',
@@ -322,15 +323,22 @@ async function main(): Promise<void> {
     );
     assert(pairing.status === 200, 'Se genera el código de vinculación de Token');
 
+    const phoneDeviceId = `smoke-phone-${Date.now()}`;
+    const tokenSession = (
+      await createScriptMobileSession(signer, {
+        kind: 'token',
+        deviceId: phoneDeviceId,
+      })
+    ).token;
     const paired = await call<{ secret: string }>(
       app,
       '/api/mobile/token/pair',
-      token,
+      tokenSession,
       'POST',
       {
         mode: 'pairing',
         code: pairing.body.code,
-        deviceId: `smoke-phone-${Date.now()}`,
+        deviceId: phoneDeviceId,
         deviceLabel: 'Teléfono de prueba',
       },
     );

@@ -21,6 +21,7 @@ import {
   users,
 } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 
 interface ApiResponse<T = unknown> {
   status: number;
@@ -87,12 +88,9 @@ async function main(): Promise<void> {
     .returning();
   if (!approver || !owner) throw new Error('No se pudieron crear los usuarios');
 
-  const approverToken = await signAccessToken({
-    sub: approver.id,
-    email: approver.email,
-    name: approver.name,
-    role: approver.role,
-  });
+  const approverToken = (
+    await createScriptMobileSession(approver, { kind: 'firma' })
+  ).token;
   const ownerToken = await signAccessToken({
     sub: owner.id,
     email: owner.email,

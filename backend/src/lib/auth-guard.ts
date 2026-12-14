@@ -11,13 +11,19 @@ import { accessTokenMaxAgeSeconds, verifyAccessToken, type AccessTokenPayload } 
 import {
   assertSessionUsable,
   findActiveSession,
+  normalizeClientKind,
   sessionEnded,
   touchSession,
+  type ClientKind,
 } from './session.js';
 
 /** Identidad autenticada con los menús vigentes leídos de la base local. */
 export interface AuthenticatedUser extends AccessTokenPayload {
   menus: MenuKey[];
+  /** Cliente que abrió la sesión: web (cookie), Firma o Token. */
+  clientKind: ClientKind;
+  /** Dispositivo vinculado a la sesión móvil; null en sesiones web. */
+  sessionDeviceId: string | null;
 }
 
 declare module 'fastify' {
@@ -60,28 +66,38 @@ export async function authenticate(request: FastifyRequest): Promise<Authenticat
 
   // Las sesiones nuevas llevan `sid`; comprobamos que la sesión siga viva y
   // sin inactividad. Los tokens anteriores a este despliegue no tienen `sid`
-  // y se dejan pasar hasta que caduquen; el siguiente refresh ya los renueva.
+  // y se dejan pasar como web hasta que caduquen; el siguiente refresh ya los
+  // renueva.
+  let clientKind: ClientKind = 'web';
+  let sessionDeviceId: string | null = payload.deviceId ?? null;
   if (payload.sid) {
     const session = await findActiveSession(payload.sid);
     if (!session) throw sessionEnded('SESSION_REVOKED');
     assertSessionUsable(session);
     await touchSession(session);
+    clientKind = normalizeClientKind(session.clientKind);
+    sessionDeviceId = session.deviceId ?? sessionDeviceId;
   }
 
-  // Un access token de la app Firma lleva el dispositivo. Si la web lo
-  // revocó, la sesión muere aunque el JWT todavía no haya expirado.
-  if (payload.deviceId) {
+  // Las sesiones de la app Firma están atadas a un dispositivo registrado.
+  // Si la web lo revocó, la sesión muere aunque el JWT todavía no haya
+  // expirado. La app Token tiene su propio identificador (no vive en
+  // `mobile_devices`) y su vínculo es el secreto TOTP del usuario.
+  if (clientKind === 'firma' && sessionDeviceId) {
     const [device] = await db
       .select({ status: mobileDevices.status })
       .from(mobileDevices)
       .where(
         and(
           eq(mobileDevices.userId, payload.sub),
-          eq(mobileDevices.deviceId, payload.deviceId),
+          eq(mobileDevices.deviceId, sessionDeviceId),
         ),
       )
       .limit(1);
-    if (device?.status !== 'active') {
+    // Si la fila existe pero fue revocada, la sesión muere. Si todavía no
+    // existe, se permite el primer registro heredado (/mobile/devices); las
+    // acciones sensibles verifican la fila con `findActiveDevice`.
+    if (device && device.status !== 'active') {
       throw new AppError(
         401,
         'DEVICE_REVOKED',
@@ -94,6 +110,8 @@ export async function authenticate(request: FastifyRequest): Promise<Authenticat
     ...payload,
     role: row.role,
     menus: normalizeMenuKeys(row.menuKeys),
+    clientKind,
+    sessionDeviceId,
   };
   request.user = current;
   return current;
@@ -103,6 +121,64 @@ export async function authenticate(request: FastifyRequest): Promise<Authenticat
 export async function requireAdmin(request: FastifyRequest): Promise<AuthenticatedUser> {
   const user = await authenticate(request);
   if (user.role !== 'admin') throw forbidden('Solo los administradores pueden hacer esto');
+  return user;
+}
+
+function mobileSessionRequired(kind: 'firma' | 'token'): AppError {
+  const label = kind === 'firma' ? 'la app Firma' : 'la app SirpefOffice Token';
+  return new AppError(
+    401,
+    'MOBILE_SESSION_REQUIRED',
+    `Esta acción solo se puede hacer desde ${label}.`,
+  );
+}
+
+/** Exige una sesión de la app Firma atada a un dispositivo. */
+export async function requireFirmaSession(
+  request: FastifyRequest,
+): Promise<AuthenticatedUser> {
+  const user = await authenticate(request);
+  if (user.clientKind !== 'firma' || !user.sessionDeviceId) {
+    throw mobileSessionRequired('firma');
+  }
+  return user;
+}
+
+/** Exige sesión de la app Firma y rol de administrador. */
+export async function requireFirmaAdmin(
+  request: FastifyRequest,
+): Promise<AuthenticatedUser> {
+  const user = await requireFirmaSession(request);
+  if (user.role !== 'admin') throw forbidden('Solo los administradores pueden hacer esto');
+  return user;
+}
+
+/** Exige una sesión de la app Token atada a un dispositivo. */
+export async function requireTokenSession(
+  request: FastifyRequest,
+): Promise<AuthenticatedUser> {
+  const user = await authenticate(request);
+  if (user.clientKind !== 'token' || !user.sessionDeviceId) {
+    throw mobileSessionRequired('token');
+  }
+  return user;
+}
+
+/** Exige sesión de la app Firma o de la app Token (p. ej. estado del Token). */
+export async function requireMobileSession(
+  request: FastifyRequest,
+): Promise<AuthenticatedUser> {
+  const user = await authenticate(request);
+  const valid =
+    (user.clientKind === 'firma' || user.clientKind === 'token') &&
+    Boolean(user.sessionDeviceId);
+  if (!valid) {
+    throw new AppError(
+      401,
+      'MOBILE_SESSION_REQUIRED',
+      'Esta acción solo se puede hacer desde las apps móviles de SirpefOffice.',
+    );
+  }
   return user;
 }
 

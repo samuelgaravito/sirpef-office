@@ -25,6 +25,7 @@ import {
 } from '../src/db/schema.js';
 import { closePdfBrowser } from '../src/export/pdf.js';
 import { generateRefreshToken, refreshTokenExpiry, signAccessToken } from '../src/lib/jwt.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 
 interface ApiResponse<T = unknown> {
   status: number;
@@ -106,13 +107,9 @@ async function main(): Promise<void> {
     role: user.role,
     sid: sessionId,
   });
-  const mobileToken = await signAccessToken({
-    sub: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-    deviceId,
-  });
+  const mobileToken = (
+    await createScriptMobileSession(user, { kind: 'firma', deviceId })
+  ).token;
 
   const app = await buildApp();
 

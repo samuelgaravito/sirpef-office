@@ -10,6 +10,7 @@ import { db, sql } from '../src/db/index.js';
 import { documents, officeSigners, users } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`✖ ${message}`);
@@ -74,7 +75,8 @@ async function main(): Promise<void> {
 
   try {
     const adminToken = await tokenFor(admin);
-    const memberToken = await tokenFor(member);
+    const memberMobile = await createScriptMobileSession(member, { kind: 'firma' });
+    const memberToken = memberMobile.token;
 
     const created = await call<{ document: { id: string; version: number } }>(
       '/documents',

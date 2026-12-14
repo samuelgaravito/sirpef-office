@@ -23,7 +23,11 @@ import {
   documentHasSealedSignature,
 } from '../../lib/access.js';
 import { logActivity } from '../../lib/activity.js';
-import { authenticate, requireAdmin } from '../../lib/auth-guard.js';
+import {
+  authenticate,
+  requireFirmaAdmin,
+  requireFirmaSession,
+} from '../../lib/auth-guard.js';
 import {
   getUserCapabilities,
   pendingApproverCondition,
@@ -641,7 +645,7 @@ function escapeHtml(value: unknown): string {
 export async function mobileRoutes(app: FastifyInstance): Promise<void> {
   /** Resumen inicial para la app. */
   app.get('/mobile/bootstrap', async (request) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const [row] = await db.select().from(users).where(eq(users.id, auth.sub)).limit(1);
     if (!row || !row.isActive) throw notFound('Usuario no encontrado');
 
@@ -700,7 +704,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Bandeja móvil: pendientes de aprobación, enviados y firmados. */
   app.get('/mobile/documents', async (request) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const query = listQuery.parse(request.query);
     const limit = query.pageSize;
     const offset = (query.page - 1) * limit;
@@ -812,8 +816,11 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/mobile/devices', async (request) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const body = deviceSchema.parse(request.body);
+    if (auth.sessionDeviceId !== body.deviceId) {
+      throw badRequest('El dispositivo no coincide con la sesión de la app Firma');
+    }
 
     let key: ReturnType<typeof createPublicKey>;
     try {
@@ -827,6 +834,30 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     const curve = key.asymmetricKeyDetails?.namedCurve;
     if (curve && !['prime256v1', 'secp256r1'].includes(curve)) {
       throw badRequest('La clave del dispositivo debe usar la curva P-256');
+    }
+
+    // Una clave activa no se puede sobrescribir desde esta ruta heredada: la
+    // rotación tiene que pasar por la vinculación desde la web (pair/confirm).
+    const [existingDevice] = await db
+      .select({ status: mobileDevices.status, publicKey: mobileDevices.publicKey })
+      .from(mobileDevices)
+      .where(
+        and(
+          eq(mobileDevices.userId, auth.sub),
+          eq(mobileDevices.deviceId, body.deviceId),
+        ),
+      )
+      .limit(1);
+    if (
+      existingDevice &&
+      existingDevice.status === 'active' &&
+      existingDevice.publicKey !== body.publicKey
+    ) {
+      throw new AppError(
+        409,
+        'DEVICE_KEY_IMMUTABLE',
+        'Este dispositivo ya tiene una clave registrada. Vuelve a vincularlo desde la web para rotarla.',
+      );
     }
 
     const [device] = await db
@@ -914,7 +945,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
    * esté en la página actual de la lista.
    */
   app.get('/mobile/documents/:id/preview-meta', async (request) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const { document } = await assertDocument(auth.sub, id, 'viewer');
     return {
@@ -926,7 +957,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** PDF del documento para el visor. `sealed=1` devuelve la copia firmada. */
   app.get('/documents/:id/pdf', async (request, reply) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const query = z.object({ sealed: z.enum(['0', '1']).default('0') }).parse(request.query);
 
@@ -995,10 +1026,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/export-unlock/preview',
     { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (request) => {
-      const auth = await authenticate(request);
-      if (!auth.deviceId) {
-        throw forbidden('Este código solo se puede escanear desde la app Firma.');
-      }
+      const auth = await requireFirmaSession(request);
 
       const body = exportUnlockSchema.parse(request.body ?? {});
       const [row] = await db
@@ -1071,10 +1099,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
     '/mobile/export-unlock',
     { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (request) => {
-      const auth = await authenticate(request);
-      if (!auth.deviceId) {
-        throw forbidden('Este código solo se puede escanear desde la app Firma.');
-      }
+      const auth = await requireFirmaSession(request);
 
       const body = exportUnlockSchema.parse(request.body ?? {});
       const [row] = await db
@@ -1139,7 +1164,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
         );
       }
 
-      const device = await findActiveDevice(auth.sub, auth.deviceId);
+      const device = await findActiveDevice(auth.sub, auth.sessionDeviceId ?? '');
       const now = new Date();
       const grantExpiresAt = new Date(
         now.getTime() + env.EXPORT_UNLOCK_GRANT_TTL_SECONDS * 1000,
@@ -1199,7 +1224,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Devuelve el documento al asistente. Decisión exclusiva de la app. */
   app.post('/mobile/inbox/:id/reject', async (request) => {
-    const auth = await requireAdmin(request);
+    const auth = await requireFirmaAdmin(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = rejectSchema.parse(request.body);
     return rejectMessage({
@@ -1212,7 +1237,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Anula un memo aprobado. Exige código de SirpefOffice Token. */
   app.post('/mobile/inbox/:id/annul', async (request) => {
-    const auth = await requireAdmin(request);
+    const auth = await requireFirmaAdmin(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = annulSchema.parse(request.body);
     return annulMessage({
@@ -1226,7 +1251,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Crea el desafío para firmar un envío pendiente. */
   app.post('/documents/:id/sign-challenge', async (request) => {
-    const auth = await requireAdmin(request);
+    const auth = await requireFirmaAdmin(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = challengeSchema.parse(request.body);
     return createSignatureChallenge({
@@ -1241,7 +1266,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
    * Si cualquier paso falla, el envío sigue pendiente y puede reintentarse.
    */
   app.post('/inbox/:id/approve-and-sign', async (request) => {
-    const auth = await requireAdmin(request);
+    const auth = await requireFirmaAdmin(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = approveAndSignSchema.parse(request.body);
     const deviceId = request.headers['x-device-id'];
@@ -1290,7 +1315,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Reintenta la firma de un envío ya aprobado. */
   app.post('/documents/:id/sign', async (request) => {
-    const auth = await requireAdmin(request);
+    const auth = await requireFirmaAdmin(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const body = signSchema.parse(request.body);
     const deviceId = request.headers['x-device-id'];
@@ -1350,7 +1375,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Certificado JSON del usuario para un documento. */
   app.get('/documents/:id/certificate', async (request) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     await assertDocument(auth.sub, id, 'viewer');
 
@@ -1383,7 +1408,7 @@ export async function mobileRoutes(app: FastifyInstance): Promise<void> {
 
   /** Descarga el certificado PDF. */
   app.get('/documents/:id/certificate.pdf', async (request, reply) => {
-    const auth = await authenticate(request);
+    const auth = await requireFirmaSession(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     await assertDocument(auth.sub, id, 'viewer');
 

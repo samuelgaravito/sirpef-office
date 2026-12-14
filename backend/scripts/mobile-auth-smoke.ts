@@ -74,7 +74,11 @@ async function main(): Promise<void> {
     const exchange = await app.inject({
       method: 'POST',
       url: '/api/auth/mobile/sva',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        'x-client': 'sirpefoffice-android',
+        'x-device-id': `smoke-mobile-auth-${Date.now()}`,
+      },
       payload: { token: 'smoke-sva-token' },
     });
 

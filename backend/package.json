@@ -79,7 +79,8 @@
     "smoke:layout": "tsx scripts/layout-smoke.ts",
     "smoke:editor-layout": "node scripts/editor-layout-parity-smoke.mjs",
     "fix:pending-version": "tsx scripts/fix-pending-version.ts",
-    "smoke:offices": "tsx scripts/offices-smoke.ts"
+    "smoke:offices": "tsx scripts/offices-smoke.ts",
+    "smoke:security": "tsx scripts/security-smoke.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.3",

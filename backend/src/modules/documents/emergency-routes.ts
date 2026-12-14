@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
-import { authenticate } from '../../lib/auth-guard.js';
+import { authenticate, requireFirmaSession } from '../../lib/auth-guard.js';
 import { AppError } from '../../lib/errors.js';
 import {
   cancelEmergencyEdit,
@@ -29,7 +29,7 @@ export async function emergencyRoutes(app: FastifyInstance): Promise<void> {
     '/documents/:id/emergency-edit',
     { config: { rateLimit: { max: 5, timeWindow: '1 hour' } } },
     async (request) => {
-      const user = await authenticate(request);
+      const user = await requireFirmaSession(request);
       const { id } = z.object({ id: z.uuid() }).parse(request.params);
       const body = startSchema.parse(request.body);
       return startEmergencyEdit({

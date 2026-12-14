@@ -152,6 +152,11 @@ por terminado: `backend: npm run typecheck` y `frontend: npm run typecheck`.
 - `npm run smoke:offices` prueba oficinas y aprobador asignado: CRUD, preview de
   destinatarios, envío con responsable, visibilidad exclusiva, gate de firma, reasignación
   (incluidos pendientes heredados y responsables inactivos) y cancelación.
+- `npm run smoke:security` prueba el aislamiento de sesiones web / app Firma / app Token:
+  una sesión web no llama a endpoints móviles ni obtiene el secreto TOTP, cada app solo
+  usa sus endpoints, el reset/unpair exige el dispositivo de la sesión y no se puede
+  sobrescribir la clave pública de un dispositivo activo. También rechaza imágenes con URL
+  externa en documentos.
 - `npm run smoke:*` restantes (inbox, annul, numbering, campaign, template-share) necesitan **la API
   levantada** en `SD_API` (por defecto `http://localhost:3101/api`) y **la misma base de
   datos**: importan `src/db/index.js` y firman tokens con `signAccessToken`. Crean

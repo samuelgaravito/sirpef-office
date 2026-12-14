@@ -20,6 +20,7 @@ import {
 } from '../src/db/schema.js';
 import { signAccessToken } from '../src/lib/jwt.js';
 import { approveMessage } from '../src/modules/inbox/approve.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 
 interface ApiResponse<T = unknown> {
   status: number;
@@ -134,12 +135,9 @@ async function main(): Promise<void> {
     name: approver.name,
     role: approver.role,
   });
-  const otherToken = await signAccessToken({
-    sub: otherAdmin.id,
-    email: otherAdmin.email,
-    name: otherAdmin.name,
-    role: otherAdmin.role,
-  });
+  const otherToken = (
+    await createScriptMobileSession(otherAdmin, { kind: 'firma' })
+  ).token;
   const recipientToken = await signAccessToken({
     sub: recipient.id,
     email: recipient.email,

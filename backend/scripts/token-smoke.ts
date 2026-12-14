@@ -22,6 +22,7 @@ import {
   documentMessages,
   documents,
   mobileDevices,
+  officeSigners,
   refreshTokens,
   users,
 } from '../src/db/schema.js';
@@ -30,8 +31,8 @@ import { env } from '../src/env.js';
 import {
   generateRefreshToken,
   refreshTokenExpiry,
-  signAccessToken,
 } from '../src/lib/jwt.js';
+import { createScriptMobileSession } from './_session-helpers.js';
 import {
   buildSigningPayload,
   canonicalContentHash,
@@ -112,12 +113,23 @@ async function main(): Promise<void> {
     })
     .returning();
   if (!signer) throw new Error('No se pudo crear el firmante temporal');
-  const token = await signAccessToken({
-    sub: signer.id,
-    email: signer.email,
-    name: signer.name,
-    role: signer.role,
+  await db.insert(officeSigners).values({
+    userId: signer.id,
+    kind: 'backup',
+    createdBy: signer.id,
   });
+  const { publicKey, privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+  });
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const deviceId = `smoke-token-device-${Date.now()}`;
+  const token = (
+    await createScriptMobileSession(signer, {
+      kind: 'firma',
+      deviceId,
+      publicKey: publicKeyPem,
+    })
+  ).token;
 
   const app = await buildApp();
   let documentId: string | null = null;
@@ -205,12 +217,6 @@ async function main(): Promise<void> {
       'La sesión de Firma sí exige reautenticación diaria',
     );
 
-    const { publicKey, privateKey } = generateKeyPairSync('ec', {
-      namedCurve: 'prime256v1',
-    });
-    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-    const deviceId = `smoke-token-device-${Date.now()}`;
-
     const device = await call<{ device: { id: string } }>(
       app,
       '/api/mobile/devices',
@@ -261,10 +267,30 @@ async function main(): Promise<void> {
 
     // 2. La app Token canjea el código y recibe el secreto una sola vez.
     const phoneDeviceId = `smoke-token-phone-${Date.now()}`;
+    const tokenAppToken = (
+      await createScriptMobileSession(signer, {
+        kind: 'token',
+        deviceId: phoneDeviceId,
+      })
+    ).token;
+    const wrongPair = await call(
+      app,
+      '/api/mobile/token/pair',
+      tokenAppToken,
+      'POST',
+      {
+        mode: 'pairing',
+        code: 'AAAA-AAAA',
+        deviceId: phoneDeviceId,
+        deviceLabel: 'Teléfono de prueba',
+      },
+    );
+    assert(wrongPair.status === 403, 'Un código de vinculación incorrecto se rechaza');
+
     const paired = await call<{ secret: string; secretUpdatedAt: string }>(
       app,
       '/api/mobile/token/pair',
-      token,
+      tokenAppToken,
       'POST',
       {
         mode: 'pairing',
@@ -280,7 +306,7 @@ async function main(): Promise<void> {
     const status = await call<{ paired: boolean; requiredForSigning: boolean }>(
       app,
       '/api/mobile/token/status',
-      token,
+      tokenAppToken,
     );
     assert(status.status === 200 && status.body.paired, 'El estado indica que Token está vinculado');
     assert(status.body.requiredForSigning === true, 'La firma exige Token por configuración');
@@ -315,6 +341,9 @@ async function main(): Promise<void> {
       .values({
         documentId: document.id,
         senderId: signer.id,
+        approverId: signer.id,
+        assignedAt: new Date(),
+        assignmentSource: 'fallback',
         subject: 'Solicitud de prueba con Token',
         body: 'Aprueba y firma este documento de prueba.',
         status: 'pending_approval',
@@ -486,7 +515,7 @@ async function main(): Promise<void> {
     const rep = await call<{ secret: string }>(
       app,
       '/api/mobile/token/pair',
-      token,
+      tokenAppToken,
       'POST',
       {
         mode: 'recovery',
@@ -502,7 +531,7 @@ async function main(): Promise<void> {
     const reset = await call<{ secret: string }>(
       app,
       '/api/mobile/token/reset',
-      token,
+      tokenAppToken,
       'POST',
       { deviceId: phoneDeviceId, deviceLabel: 'Teléfono rotado' },
     );
@@ -511,7 +540,7 @@ async function main(): Promise<void> {
     const unpair = await call(
       app,
       '/api/mobile/token/unpair',
-      token,
+      tokenAppToken,
       'POST',
       { deviceId: phoneDeviceId },
     );
